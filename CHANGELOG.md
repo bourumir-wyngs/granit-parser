@@ -1,18 +1,20 @@
 # Changelog
 
-## 3.0.0 rc.2
+## 3.0.0 (breaking changes)
+
+**Block scalar parsing and packaging**
 
 - Exclude CI workflows and coverage configuration from published crates, and exclude
   these paths plus the CI-only API contract test crate from Socket repository scans.
 - Add opt-in `Options::block_scalar_indent_at_least_one` (default `false`). When set, an
   auto-detected block scalar gets at least one column of indentation, as in libyaml: a
   column-0 line after a top-level `|` or `>` ends the scalar and is scanned as the next token.
-- Fix `block_scalar_indent_at_least_one` to emit the block scalar before scanning column-0
-  content, preserving the following token's diagnostic and existing indentation validation.
-  YAML 1.2.2 (9.1.3, example 9.3) permits column-0 block scalar content. This is for libyaml
-  compatibility.
-
-## 3.0.0 rc.1 (breaking changes)
+  YAML 1.2.2 (9.1.3, example 9.3) permits column-0 block scalar content.
+- With the indentation floor enabled, a column-0 tab before the first content line is
+  diagnosed at the tab, including after leading blank lines. After indented content, a
+  tab-prefixed comment or blank line terminates the scalar normally. The scanner emits
+  the scalar before reporting an invalid character on the next column-0 line and reports
+  a minimum content indentation of one for a root header ending at EOF.
 
 **Source syntax and API migration**
 
@@ -22,6 +24,11 @@
 - Add allocation-free stack depth/source queries and optional caller-supplied `SourceId`s.
   `ParserStack::next_sourced()` retains event and error provenance across parser pops and
   lookahead. Existing iteration and parser-stack APIs remain available.
+- Pushing a custom parser with an already-read event preserves pending lookahead and the
+  child's next anchor ID. The stack applies its usual nested boundary and comment handling
+  to that event.
+- Reading a primed child's anchor or alias below the stack's offset at push time returns
+  `ErrorKind::AnchorIdCollision`.
 
 - Add `extended_details` (default off) for new block-header metadata and the document-end
   `explicit` flag. Without it, the fields and their

@@ -59,9 +59,12 @@ pub struct Options {
     /// Give an auto-detected block scalar at least one column of indentation, as libyaml does.
     ///
     /// By default a top-level block scalar (`|` or `>` with no indentation indicator) may hold
-    /// content at column 0. When `true`, its content must be indented by at least one space, so
-    /// a column-0 line ends the scalar and is scanned as the next token (for example `>\n@`
-    /// then reports [`crate::ErrorKind::UnexpectedCharacter`]). Defaults to false.
+    /// content at column 0. When `true`, its content must be indented by at least one space.
+    /// A tab at column 0 cannot supply that indentation on the first content line. When the
+    /// floor raises the inferred indentation, other column-0 content starts a new token.
+    /// For example, `>\n@` then reports [`crate::ErrorKind::UnexpectedCharacter`].
+    /// After indented content, a column-0 tab before a comment or on a whitespace-only line
+    /// belongs to the surrounding document. Defaults to false.
     pub block_scalar_indent_at_least_one: bool,
     /// Emit unresolved alias nodes instead of stopping at an unknown anchor.
     ///

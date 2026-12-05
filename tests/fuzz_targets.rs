@@ -22,17 +22,38 @@ mod parser_stack;
 #[path = "../fuzz/seed_corpus.rs"]
 mod seed_corpus;
 
+#[test]
+#[should_panic(expected = "omitted-node flags differ")]
+fn event_metadata_oracle_detects_omitted_nodes() {
+    use granit_parser::{Event, ScalarStyle};
+
+    let scalar = |style| Event::new_scalar("~".into(), style, 0, None);
+    common::metadata::assert_event_details_eq(
+        &scalar(ScalarStyle::plain()),
+        &scalar(ScalarStyle::implicit_plain()),
+    );
+}
+
+#[test]
+#[should_panic(expected = "omitted-node flags differ")]
+fn token_metadata_oracle_detects_omitted_nodes() {
+    use granit_parser::{Marker, ScalarStyle, Span, Token, TokenType};
+
+    let span = Span::empty(Marker::new(0, 1, 0));
+    let token = |style| Token::new(span, TokenType::scalar(style, "~".into()));
+    common::metadata::assert_scanner_details_eq(
+        &[token(ScalarStyle::plain())],
+        &[token(ScalarStyle::implicit_plain())],
+    );
+}
+
 #[cfg(feature = "extended_details")]
 #[test]
-fn metadata_oracles_detect_details_ignored_by_output_equality() {
+fn metadata_oracles_detect_extended_details_ignored_by_output_equality() {
     use granit_parser::{BlockScalarSyntax, Chomping, Event, ScalarStyle};
 
     let syntax = BlockScalarSyntax::new(Chomping::Strip, Some(2), 2).unwrap();
     for (left, right) in [
-        (
-            Event::new_scalar("~".into(), ScalarStyle::plain(), 0, None),
-            Event::new_scalar("~".into(), ScalarStyle::implicit_plain(), 0, None),
-        ),
         (
             Event::new_scalar("value".into(), ScalarStyle::literal(), 0, None),
             Event::new_scalar(

@@ -607,8 +607,6 @@ fn tab_in_block_folded_body_is_allowed() {
 
 #[test]
 fn tab_at_start_of_block_scalar_is_rejected() {
-    // If the first content character of the block scalar is a tab, it must be rejected.
-    // This means the content line starts with a tab instead of spaces for indentation.
     let yaml = "key: |\n\tvalue";
 
     let mut got_err: Option<ScanError> = None;
@@ -629,7 +627,7 @@ fn tab_at_start_of_block_scalar_is_rejected() {
     #[cfg(feature = "error_messages")]
     assert!(
         err.info()
-            .contains("a block scalar content cannot start with a tab"),
+            .contains("a tab cannot be used to indent a block scalar line"),
         "unexpected error message: {}",
         err.info()
     );

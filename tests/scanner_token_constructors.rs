@@ -21,7 +21,6 @@ fn assert_payloads(source: &str, expected: &[TokenType<'_>]) {
             .collect();
         assert_eq!(payloads, expected, "source: {source:?}");
         // Output equality ignores implicitness, so check this scanner guarantee explicitly.
-        #[cfg(feature = "extended_details")]
         for token in tokens {
             if let TokenType::Scalar {
                 style: ScalarStyle::Plain { implicit, .. },

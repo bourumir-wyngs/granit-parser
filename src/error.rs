@@ -183,6 +183,13 @@ pub enum ErrorKind {
     MissingDocumentEndBeforeDirective,
     /// The parser ran out of representable anchor identifiers.
     AnchorCountOverflow,
+    /// An anchor definition or alias from a primed parser used an ID reserved by the stack.
+    AnchorIdCollision {
+        /// The ID defined or referenced by the event.
+        anchor_id: usize,
+        /// The stack's next available anchor ID when the parser was pushed.
+        first_free_id: usize,
+    },
     /// An alias referred to an unknown anchor.
     UnknownAnchor,
     /// The parser did not find expected node content.
@@ -306,7 +313,7 @@ pub enum ErrorKind {
     ZeroBlockScalarIndent,
     /// A block scalar header did not end with a comment or line break.
     InvalidBlockScalarHeader,
-    /// Block scalar content began with a tab.
+    /// A tab appeared where a block scalar line needed space indentation.
     TabAtBlockScalarStart,
     /// A block scalar content line had invalid indentation.
     InvalidBlockScalarIndent,
@@ -405,6 +412,14 @@ impl fmt::Display for ErrorKind {
             Self::AnchorCountOverflow => {
                 f.write_str("while parsing anchor, anchor count exceeded supported limit")
             }
+            Self::AnchorIdCollision {
+                anchor_id,
+                first_free_id,
+            } => write!(
+                f,
+                "anchor ID {anchor_id} is below the stack's first free ID {first_free_id}. \
+                 Seed the child parser with the stack's anchor offset before reading from it"
+            ),
             Self::UnknownAnchor => f.write_str("while parsing node, found unknown anchor"),
             Self::ExpectedNodeContent => {
                 f.write_str("while parsing a node, did not find expected node content")
@@ -543,7 +558,7 @@ impl fmt::Display for ErrorKind {
                 "while scanning a block scalar, did not find expected comment or line break",
             ),
             Self::TabAtBlockScalarStart => {
-                f.write_str("a block scalar content cannot start with a tab")
+                f.write_str("a tab cannot be used to indent a block scalar line")
             }
             Self::InvalidBlockScalarIndent => {
                 f.write_str("wrongly indented line in block scalar")

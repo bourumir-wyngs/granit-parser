@@ -312,11 +312,10 @@ fn test_missing_node_with_anchor_is_null_scalar_but_tag_keeps_empty_content() {
     ] {
         let actual = scalar_events(input);
         assert_eq!(actual, expected, "input: {input:?}");
-        #[cfg(feature = "extended_details")]
         for ((_, actual_style, _, _), (_, expected_style, _, _)) in actual.iter().zip(&expected) {
             assert_eq!(
-                matches!(actual_style, ScalarStyle::Plain { implicit: true, .. }),
-                matches!(expected_style, ScalarStyle::Plain { implicit: true, .. }),
+                actual_style.is_omitted(),
+                expected_style.is_omitted(),
                 "omitted-node flags differ; input: {input:?}",
             );
         }

@@ -3620,9 +3620,7 @@ impl<'input, T: BorrowedInput<'input>> Scanner<'input, T> {
 
     #[allow(clippy::too_many_lines)]
     fn scan_block_scalar(&mut self, literal: bool) -> Result<Token<'input>, ScanError> {
-        let start_mark = self.mark;
-        #[cfg(feature = "extended_details")]
-        let header_start = start_mark;
+        let header_start = self.mark;
         #[cfg(feature = "extended_details")]
         let mut digit_first = false;
         let mut chomping = Chomping::Clip;
@@ -3651,7 +3649,7 @@ impl<'input, T: BorrowedInput<'input>> Scanner<'input, T> {
             if self.input.next_is_digit() {
                 if self.input.peek() == '0' {
                     return Err(ScanError::from_kind(
-                        start_mark,
+                        header_start,
                         ErrorKind::ZeroBlockScalarIndent,
                     ));
                 }
@@ -3661,7 +3659,7 @@ impl<'input, T: BorrowedInput<'input>> Scanner<'input, T> {
         } else if self.input.next_is_digit() {
             if self.input.peek() == '0' {
                 return Err(ScanError::from_kind(
-                    start_mark,
+                    header_start,
                     ErrorKind::ZeroBlockScalarIndent,
                 ));
             }
@@ -3690,7 +3688,7 @@ impl<'input, T: BorrowedInput<'input>> Scanner<'input, T> {
         self.ensure_current_char_is_printable()?;
         if !self.input.next_is_breakz() {
             return Err(ScanError::from_kind(
-                start_mark,
+                header_start,
                 ErrorKind::InvalidBlockScalarHeader,
             ));
         }
@@ -3701,13 +3699,8 @@ impl<'input, T: BorrowedInput<'input>> Scanner<'input, T> {
             chomping_break = true;
         }
 
-        self.ensure_current_char_is_printable()?;
-
         if self.input.look_ch() == '\t' {
-            return Err(ScanError::from_kind(
-                start_mark,
-                ErrorKind::TabAtBlockScalarStart,
-            ));
+            return Err(self.scan_error(ErrorKind::TabAtBlockScalarStart));
         }
 
         if increment > 0 {
@@ -3719,40 +3712,33 @@ impl<'input, T: BorrowedInput<'input>> Scanner<'input, T> {
         }
 
         // Scan the leading line breaks and determine the indentation level if needed.
-        if indent == 0 {
+        if indent > 0 {
+            self.skip_block_scalar_indent(indent, &mut trailing_breaks);
+        } else if chomping_break {
             self.skip_block_scalar_first_line_indent(&mut indent, &mut trailing_breaks);
         } else {
-            self.skip_block_scalar_indent(indent, &mut trailing_breaks);
+            // The header ends at EOF. No content line contributes indentation.
+            indent = (self.indent + 1) as usize;
         }
 
         // Only a floor raised from zero ends an unindented root scalar. Indentation
         // inferred from leading blank lines must still be validated below.
-        let indent_floor_applied = self.options.block_scalar_indent_at_least_one && indent == 0;
+        let root_indent_floor =
+            self.options.block_scalar_indent_at_least_one && self.indent < 0 && increment == 0;
+        let indent_floor_applied = root_indent_floor && indent == 0;
         if indent_floor_applied {
+            if self.input.peek() == '\t' {
+                return Err(self.scan_error(ErrorKind::TabAtBlockScalarStart));
+            }
             indent = 1;
         }
 
-        // Without a header line break there are no content lines from which to infer
-        // indentation. The scanner's cursor is still on the header (possibly after a
-        // comment), so its column must not become the reported content indentation.
         #[cfg(feature = "extended_details")]
-        let syntax = {
-            let content_indent = if increment == 0 && self.mark.line() == header_start.line() {
-                (self.indent + 1).max(0) as usize
-            } else {
-                indent
-            };
-            BlockScalarSyntax::new(
-                chomping,
-                (increment > 0).then_some(increment),
-                content_indent,
-            )
+        let syntax = BlockScalarSyntax::new(chomping, (increment > 0).then_some(increment), indent)
             .map(|mut syntax| {
                 syntax.digit_first = digit_first;
                 syntax
-            })
-        };
-        self.ensure_current_char_is_printable()?;
+            });
 
         // We have an end-of-stream with no content, e.g.:
         // ```yaml
@@ -3763,7 +3749,7 @@ impl<'input, T: BorrowedInput<'input>> Scanner<'input, T> {
                 // We strip trailing line breaks. Nothing remains.
                 Chomping::Strip => String::new(),
                 // There was no newline after the chomping indicator.
-                _ if self.mark.line == start_mark.line() => String::new(),
+                _ if self.mark.line == header_start.line() => String::new(),
                 // With no content lines, the header break is not scalar content.
                 Chomping::Clip => String::new(),
                 // Preserve the default synthetic break for an indented whitespace-only line
@@ -3787,7 +3773,7 @@ impl<'input, T: BorrowedInput<'input>> Scanner<'input, T> {
             #[cfg(feature = "extended_details")]
             let style = syntax.map_or(style, |syntax| style.with_block_syntax(syntax));
             return Ok(Token(
-                Span::new(start_mark, self.mark),
+                Span::new(header_start, self.mark),
                 TokenType::Scalar {
                     style,
                     value: contents.into(),
@@ -3797,6 +3783,7 @@ impl<'input, T: BorrowedInput<'input>> Scanner<'input, T> {
 
         if !indent_floor_applied && self.mark.col < indent && (self.mark.col as isize) > self.indent
         {
+            self.ensure_current_char_is_printable()?;
             if self.indent < 0 && self.mark.col == 0 {
                 self.input.lookahead(4);
                 if self.input.next_is_document_start()
@@ -3870,7 +3857,10 @@ impl<'input, T: BorrowedInput<'input>> Scanner<'input, T> {
             self.skip_block_scalar_indent(indent, &mut trailing_breaks);
         }
 
-        self.ensure_current_char_is_printable()?;
+        // With the root floor enabled, a column-zero character belongs to the next token.
+        if !root_indent_floor || self.mark.col != 0 {
+            self.ensure_current_char_is_printable()?;
+        }
 
         // Chomp the tail.
         if chomping != Chomping::Strip {

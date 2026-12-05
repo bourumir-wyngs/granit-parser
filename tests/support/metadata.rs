@@ -1,10 +1,8 @@
 #![allow(dead_code)]
 
-use granit_parser::{Event, Span, Token};
-#[cfg(feature = "extended_details")]
-use granit_parser::{ScalarStyle, TokenType};
+use granit_parser::{Event, ScalarStyle, Span, Token, TokenType};
 
-/// Compare optional details separately from the feature-independent output equality.
+/// Compare source metadata omitted by output equality.
 pub fn assert_parser_details_eq(left: &[(Event<'_>, Span)], right: &[(Event<'_>, Span)]) {
     assert_eq!(left.len(), right.len());
     for ((left, _), (right, _)) in left.iter().zip(right) {
@@ -12,13 +10,13 @@ pub fn assert_parser_details_eq(left: &[(Event<'_>, Span)], right: &[(Event<'_>,
     }
 }
 
-/// Compare optional details separately from the feature-independent output equality.
+/// Compare source metadata omitted by output equality.
 #[track_caller]
 pub fn assert_event_details_eq(left: &Event<'_>, right: &Event<'_>) {
     assert_event_details_eq_with_context(left, right, format_args!(""));
 }
 
-/// Compare optional event details while retaining the caller's failure context.
+/// Compare event metadata while retaining the caller's failure context.
 ///
 /// * `left`: Actual event.
 /// * `right`: Expected event, including any enabled metadata.
@@ -31,27 +29,24 @@ pub fn assert_event_details_eq_with_context(
     right: &Event<'_>,
     context: core::fmt::Arguments<'_>,
 ) {
-    #[cfg(feature = "extended_details")]
-    match (left, right) {
-        (
-            Event::DocumentEnd { explicit: left, .. },
-            Event::DocumentEnd {
-                explicit: right, ..
-            },
-        ) => assert_eq!(left, right, "document-end markers differ: {context}"),
-        (Event::Scalar { style: left, .. }, Event::Scalar { style: right, .. }) => {
-            assert_scalar_details_eq(*left, *right, context);
-        }
-        _ => {}
+    if let (Event::Scalar { style: left, .. }, Event::Scalar { style: right, .. }) = (left, right) {
+        assert_scalar_details_eq(*left, *right, context);
     }
-    #[cfg(not(feature = "extended_details"))]
-    let _ = (left, right, context);
+    #[cfg(feature = "extended_details")]
+    if let (
+        Event::DocumentEnd { explicit: left, .. },
+        Event::DocumentEnd {
+            explicit: right, ..
+        },
+    ) = (left, right)
+    {
+        assert_eq!(left, right, "document-end markers differ: {context}");
+    }
 }
 
-/// Compare optional details separately from the feature-independent output equality.
+/// Compare source metadata omitted by output equality.
 pub fn assert_scanner_details_eq(left: &[Token<'_>], right: &[Token<'_>]) {
     assert_eq!(left.len(), right.len());
-    #[cfg(feature = "extended_details")]
     for (left, right) in left.iter().zip(right) {
         if let (TokenType::Scalar { style: left, .. }, TokenType::Scalar { style: right, .. }) =
             (left.token_type(), right.token_type())
@@ -61,7 +56,6 @@ pub fn assert_scanner_details_eq(left: &[Token<'_>], right: &[Token<'_>]) {
     }
 }
 
-#[cfg(feature = "extended_details")]
 #[track_caller]
 /// Check scalar metadata; `left` is actual, `right` is expected, and `context` describes
 /// the input. Returns `()` on success or panics with the context on a mismatch.
@@ -70,17 +64,15 @@ fn assert_scalar_details_eq(
     right: ScalarStyle,
     context: core::fmt::Arguments<'_>,
 ) {
-    match (left, right) {
-        (
-            ScalarStyle::Plain { implicit: left, .. },
-            ScalarStyle::Plain {
-                implicit: right, ..
-            },
-        ) => assert_eq!(left, right, "omitted-node flags differ: {context}"),
-        (
-            ScalarStyle::Literal { syntax: left, .. } | ScalarStyle::Folded { syntax: left, .. },
-            ScalarStyle::Literal { syntax: right, .. } | ScalarStyle::Folded { syntax: right, .. },
-        ) => assert_eq!(left, right, "block-scalar syntax differs: {context}"),
-        _ => {}
-    }
+    assert_eq!(
+        left.is_omitted(),
+        right.is_omitted(),
+        "omitted-node flags differ: {context}"
+    );
+    #[cfg(feature = "extended_details")]
+    assert_eq!(
+        left.block_syntax(),
+        right.block_syntax(),
+        "block-scalar syntax differs: {context}"
+    );
 }

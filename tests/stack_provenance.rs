@@ -1,6 +1,6 @@
 use granit_parser::{
-    Event, Marker, Parser, ParserStack, ParserTrait, ReplayParser, ScalarStyle, SourceId, Span,
-    StrInput,
+    ErrorKind, Event, Marker, Parser, ParserStack, ParserTrait, ReplayParser, ScalarStyle,
+    SourceId, Span, StrInput,
 };
 
 #[test]
@@ -78,6 +78,48 @@ fn peeked_parent_event_keeps_its_key_when_another_source_is_pushed() {
 }
 
 #[test]
+fn primed_child_preserves_parent_lookahead_and_filters_nested_boundaries() {
+    // Start the child at its StreamStart, DocumentStart, or scalar.
+    for primed_index in 0..=2 {
+        let mut stack: ParserStack<'_> = ParserStack::new();
+        stack.push_str_parser_with_source_id(
+            Parser::new_from_str("[parent]"),
+            "parent".into(),
+            SourceId(1),
+        );
+        assert!(matches!(
+            stack.nth(2).unwrap().unwrap().0,
+            Event::SequenceStart { .. }
+        ));
+        let parent = stack.peek().unwrap().unwrap().clone();
+        assert_eq!(parent.0.scalar().unwrap().0, "parent");
+
+        let mut child = Parser::new(StrInput::new("child"));
+        let current = child.nth(primed_index).unwrap().unwrap();
+        stack.push_custom_parser_with_current_and_source_id(
+            child,
+            "child".into(),
+            current,
+            SourceId(2),
+        );
+
+        assert_eq!(stack.peek().unwrap().unwrap(), &parent);
+        let sourced = stack.next_sourced().unwrap();
+        assert_eq!(sourced.source_id, Some(SourceId(1)));
+        assert_eq!(sourced.value.unwrap(), parent);
+        let sourced = stack.next_sourced().unwrap();
+        assert_eq!(sourced.source_id, Some(SourceId(2)));
+        assert_eq!(sourced.value.unwrap().0.scalar().unwrap().0, "child");
+        let sourced = stack.next_sourced().unwrap();
+        assert_eq!(sourced.source_id, Some(SourceId(1)));
+        assert!(matches!(
+            sourced.value.unwrap().0,
+            Event::SequenceEnd { .. }
+        ));
+    }
+}
+
+#[test]
 fn peeked_error_keeps_failing_source_after_pop_and_push() {
     let mut stack: ParserStack<'_> = ParserStack::new();
     stack.push_str_parser_with_source_id(
@@ -101,10 +143,197 @@ fn peeked_error_keeps_failing_source_after_pop_and_push() {
         ),
         SourceId(3),
     );
+    let peeked_error = stack.peek().unwrap().unwrap_err();
     let failed = stack.next_sourced().unwrap();
     assert_eq!(failed.source_id, Some(SourceId(2)));
     let error = failed.value.unwrap_err();
+    assert_eq!(error, peeked_error);
     assert_eq!(error.source_stack(), ["same", "same"]);
+    assert!(stack.next_sourced().is_none());
+}
+
+#[test]
+fn primed_child_preserves_allocated_anchor_ids_and_propagates_its_next_id() {
+    let mut stack: ParserStack<'_> = ParserStack::new();
+    stack.push_str_parser(
+        Parser::new_from_str("[&before one, &after two]"),
+        "parent".into(),
+    );
+    let before = stack
+        .find_map(|result| result.unwrap().0.anchor_id())
+        .unwrap();
+    let mut child = Parser::new(StrInput::new("&seq [ &item value, *seq, *item ]"));
+    child.set_anchor_offset(child.anchor_offset().max(stack.current_anchor_offset()));
+    let current = child.nth(2).unwrap().unwrap();
+    let seq = current.0.anchor_id().unwrap();
+    assert_eq!(seq, before + 1);
+    stack.push_custom_parser_with_current_and_source_id(
+        child,
+        "child".into(),
+        current,
+        SourceId(2),
+    );
+
+    assert_eq!(stack.next().unwrap().unwrap().0.anchor_id(), Some(seq));
+    let item = stack.next().unwrap().unwrap().0.anchor_id().unwrap();
+    assert_eq!(item, seq + 1);
+    assert_eq!(stack.next().unwrap().unwrap().0.alias_id(), Some(seq));
+    assert_eq!(stack.next().unwrap().unwrap().0.alias_id(), Some(item));
+    let after = stack.find_map(|result| result.unwrap().0.anchor_id());
+    assert_eq!(after, Some(item + 1));
+}
+
+#[test]
+fn stale_primed_anchor_reports_the_child_source_after_parent_lookahead() {
+    let mut stack: ParserStack<'_> = ParserStack::new();
+    stack.push_str_parser_with_source_id(
+        Parser::new_from_str("[&p first, &q second, pending]"),
+        "parent".into(),
+        SourceId(1),
+    );
+    let first = stack.find_map(|event| event.unwrap().0.anchor_id());
+    assert_eq!(first, Some(1));
+    let mut child = Parser::new_from_str("&c child");
+    child.set_anchor_offset(stack.current_anchor_offset());
+    let current = child.nth(2).unwrap().unwrap();
+    assert_eq!(current.0.anchor_id(), Some(2));
+    let marker = current.1.start;
+
+    assert_eq!(stack.next().unwrap().unwrap().0.anchor_id(), Some(2));
+    let pending = stack.peek().unwrap().unwrap().clone();
+    assert_eq!(pending.0.scalar().unwrap().0, "pending");
+    stack.push_custom_parser_with_current_and_source_id(
+        child,
+        "child".into(),
+        current,
+        SourceId(2),
+    );
+    let parent = stack.next_sourced().unwrap();
+    assert_eq!(parent.source_id, Some(SourceId(1)));
+    assert_eq!(parent.value.unwrap(), pending);
+
+    let error = stack.peek().unwrap().unwrap_err();
+    assert_eq!(
+        error.kind(),
+        &ErrorKind::AnchorIdCollision {
+            anchor_id: 2,
+            first_free_id: 3,
+        }
+    );
+    assert_eq!(error.marker(), &marker);
+    #[cfg(feature = "error_messages")]
+    {
+        let message = error.info();
+        assert!(message.contains("anchor ID 2"));
+        assert!(message.contains("first free ID 3"));
+    }
+    assert_eq!(error.source_stack(), ["parent", "child"]);
+    assert_eq!(stack.depth(), 1);
+    assert_eq!(stack.peek().unwrap().unwrap_err(), error);
+    let failed = stack.next_sourced().unwrap();
+    assert_eq!(failed.source_id, Some(SourceId(2)));
+    assert_eq!(failed.value.unwrap_err(), error);
+    assert!(stack.next_event().is_none());
+}
+
+#[test]
+fn unseeded_primed_child_rejects_previous_anchor_ids_on_definitions_and_aliases() {
+    const CHILD: &str = "[&c def, plain, *c]";
+    for (current_index, collision_index, peek_in_child) in [
+        (3, 3, false), // The supplied event defines the anchor.
+        (5, 5, false), // The supplied event aliases an earlier definition.
+        (4, 5, false), // The alias follows the supplied plain scalar.
+        (2, 3, true),  // The child has buffered the definition after the sequence start.
+    ] {
+        let mut stack: ParserStack<'_> = ParserStack::new();
+        stack.push_str_parser(Parser::new_from_str("&p parent"), "parent".into());
+        assert_eq!(stack.nth(2).unwrap().unwrap().0.anchor_id(), Some(1));
+        let mut child = Parser::new_from_str(CHILD);
+        let current = child.nth(current_index).unwrap().unwrap();
+        if peek_in_child {
+            assert_eq!(child.peek().unwrap().unwrap().0.anchor_id(), Some(1));
+        }
+        let preceding = (current_index < collision_index).then(|| current.clone());
+        let (_, span) = Parser::new_from_str(CHILD)
+            .nth(collision_index)
+            .unwrap()
+            .unwrap();
+        stack.push_custom_parser_with_current(child, "child".into(), current);
+        if let Some(preceding) = preceding {
+            assert_eq!(stack.next().unwrap().unwrap(), preceding);
+        }
+        let error = stack.next().unwrap().unwrap_err();
+        assert_eq!(error.marker(), &span.start);
+        assert_eq!(
+            error.kind(),
+            &ErrorKind::AnchorIdCollision {
+                anchor_id: 1,
+                first_free_id: 2,
+            }
+        );
+    }
+}
+
+#[test]
+fn unseeded_primed_child_can_allocate_its_first_anchor_after_push() {
+    let mut stack: ParserStack<'_> = ParserStack::new();
+    stack.push_str_parser(Parser::new_from_str("&p parent"), "parent".into());
+    assert_eq!(stack.nth(2).unwrap().unwrap().0.anchor_id(), Some(1));
+
+    let mut child = Parser::new_from_str("[&c child, *c]");
+    let current = child.nth(2).unwrap().unwrap();
+    stack.push_custom_parser_with_current(child, "child".into(), current);
+    assert!(matches!(
+        stack.next().unwrap().unwrap().0,
+        Event::SequenceStart { .. }
+    ));
+    assert_eq!(stack.next().unwrap().unwrap().0.anchor_id(), Some(2));
+    assert_eq!(stack.next().unwrap().unwrap().0.alias_id(), Some(2));
+}
+
+#[test]
+fn primed_child_keeps_unread_replay_anchors_distinct() {
+    let mut recording = Parser::new_from_str("[&p parent, *p]");
+    let events = recording.by_ref().collect::<Result<Vec<_>, _>>().unwrap();
+    let replay = ReplayParser::new(events, recording.anchor_offset());
+    let mut stack: ParserStack<'_> = ParserStack::new();
+    stack.push_replay_parser(replay, "parent".into());
+    assert!(matches!(
+        stack.nth(2).unwrap().unwrap().0,
+        Event::SequenceStart { .. }
+    ));
+
+    let mut child = Parser::new_from_str("&c [*c]");
+    child.set_anchor_offset(child.anchor_offset().max(stack.current_anchor_offset()));
+    let current = child.nth(2).unwrap().unwrap();
+    stack.push_custom_parser_with_current(child, "child".into(), current);
+
+    assert_eq!(stack.next().unwrap().unwrap().0.anchor_id(), Some(2));
+    assert_eq!(stack.next().unwrap().unwrap().0.alias_id(), Some(2));
+    assert!(matches!(
+        stack.next().unwrap().unwrap().0,
+        Event::SequenceEnd { .. }
+    ));
+    assert_eq!(stack.next().unwrap().unwrap().0.anchor_id(), Some(1));
+    assert_eq!(stack.next().unwrap().unwrap().0.alias_id(), Some(1));
+}
+
+#[test]
+fn primed_parser_keeps_its_first_anchor_id_on_an_empty_stack_or_zero_offset_replay() {
+    for replay_parent in [false, true] {
+        let mut stack: ParserStack<'_> = ParserStack::new();
+        if replay_parent {
+            stack.push_replay_parser(ReplayParser::new(Vec::new(), 0), "parent".into());
+        }
+        assert_eq!(stack.current_anchor_offset(), 0);
+
+        let mut child = Parser::new_from_str("&c [*c]");
+        child.set_anchor_offset(child.anchor_offset().max(stack.current_anchor_offset()));
+        let current = child.nth(2).unwrap().unwrap();
+        stack.push_custom_parser_with_current(child, "child".into(), current);
+        assert_eq!(stack.next().unwrap().unwrap().0.anchor_id(), Some(1));
+        assert_eq!(stack.next().unwrap().unwrap().0.alias_id(), Some(1));
+    }
 }
 
 #[test]

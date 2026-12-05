@@ -120,16 +120,9 @@ pub fn comment_modes() -> &'static [bool] {
     }
 }
 
-/// Construct the omitted plain style, retaining its metadata when enabled.
+/// Construct the omitted plain style.
 pub fn implicit_plain() -> granit_parser::ScalarStyle {
-    #[cfg(feature = "extended_details")]
-    {
-        granit_parser::ScalarStyle::plain().with_implicit(true)
-    }
-    #[cfg(not(feature = "extended_details"))]
-    {
-        granit_parser::ScalarStyle::plain()
-    }
+    granit_parser::ScalarStyle::implicit_plain()
 }
 
 /// Construct a document end and retain its explicit-marker flag when enabled.
