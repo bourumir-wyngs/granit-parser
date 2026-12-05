@@ -76,8 +76,9 @@ pub struct BlockScalarSyntax {
     /// Effective number of leading indentation spaces removed from content lines.
     ///
     /// This is an absolute content indentation level, not the explicit indentation digit.
-    /// For an inferred header ending at EOF before its line break, no content line exists:
-    /// this reports the minimum level required by the enclosing block, not the header column.
+    /// For an inferred header ending at EOF before its line break, this reports the minimum
+    /// level required by the enclosing block. At the root it is zero by default, or one when
+    /// [`crate::Options::block_scalar_indent_at_least_one`] is enabled.
     pub content_indent: u32,
 }
 

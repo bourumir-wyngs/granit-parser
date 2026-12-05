@@ -131,6 +131,8 @@ where
     Custom {
         /// Parser currently producing events for this stack entry.
         parser: Parser<'input, T>,
+        /// Event consumed by the caller before pushing this parser.
+        primed: Option<(Event<'input>, Span)>,
         /// Human-readable source name returned by [`ParserStack::stack`].
         name: String,
         /// Opaque caller-supplied source identity.
@@ -158,6 +160,17 @@ where
             | Self::Iter { name, .. }
             | Self::Custom { name, .. }
             | Self::Replay { name, .. } => name,
+        }
+    }
+
+    fn next_event(&mut self) -> Option<ParseResult<'input>> {
+        match self {
+            Self::String { parser, .. } => parser.next_event(),
+            Self::Iter { parser, .. } => parser.next_event(),
+            Self::Custom { parser, primed, .. } => {
+                primed.take().map(Ok).or_else(|| parser.next_event())
+            }
+            Self::Replay { parser, .. } => parser.next_event(),
         }
     }
 
@@ -335,10 +348,7 @@ where
     /// Stack depths and end spans of nested documents whose trailing comments are being read.
     #[cfg(feature = "comments")]
     pending_document_ends: Vec<(usize, Span)>,
-    current: Option<(Event<'input>, Span)>,
-    current_source_id: Option<SourceId>,
-    current_error: Option<ScanError>,
-    current_error_source_id: Option<SourceId>,
+    peeked: Option<ParseResult<'input>>,
     /// Source of the buffered or most recently emitted result, including popped sources.
     emitted_source_id: Option<SourceId>,
     stream_end_emitted: bool,
@@ -374,10 +384,7 @@ where
             parsers: Vec::new(),
             #[cfg(feature = "comments")]
             pending_document_ends: Vec::new(),
-            current: None,
-            current_source_id: None,
-            current_error: None,
-            current_error_source_id: None,
+            peeked: None,
             emitted_source_id: None,
             stream_end_emitted: false,
             include_resolver: None,
@@ -513,9 +520,8 @@ where
     }
 
     fn prepare_for_push(&mut self) {
-        if matches!(self.current.as_ref(), Some((Event::StreamEnd, _))) {
-            self.current = None;
-            self.current_source_id = None;
+        if matches!(self.peeked, Some(Ok((Event::StreamEnd, _)))) {
+            self.peeked = None;
         }
     }
 
@@ -566,6 +572,7 @@ where
         }
         self.parsers.push(AnyParser::Custom {
             parser,
+            primed: None,
             name,
             source_id: None,
         });
@@ -592,7 +599,9 @@ where
     /// Push a custom parser and set the first event that should be returned from it.
     ///
     /// This is used when the caller has already consumed the parser's first event before deciding
-    /// to place it on the stack.
+    /// to place it on the stack. The event follows the same filtering rules as subsequent events
+    /// from this source. If the stack has a parent, seed the parser with
+    /// [`Self::current_anchor_offset`] before reading anchored nodes so their IDs are distinct.
     pub fn push_custom_parser_with_current(
         &mut self,
         mut parser: Parser<'input, T>,
@@ -601,27 +610,14 @@ where
     ) {
         self.prepare_for_push();
         if let Some(parent) = self.parsers.last() {
-            parser.set_anchor_offset(parent.anchor_offset());
+            parser.set_anchor_offset(parser.anchor_offset().max(parent.anchor_offset()));
         }
         self.parsers.push(AnyParser::Custom {
             parser,
+            primed: Some(current),
             name,
             source_id: None,
         });
-        self.current_source_id = None;
-        #[cfg(feature = "comments")]
-        {
-            self.current =
-                if self.options.emit_comments || !matches!(current.0, Event::Comment { .. }) {
-                    Some(current)
-                } else {
-                    None
-                };
-        }
-        #[cfg(not(feature = "comments"))]
-        {
-            self.current = Some(current);
-        }
     }
 
     /// Push a string parser with a source key returned by [`Self::next_sourced`].
@@ -671,6 +667,7 @@ where
     /// Push a custom parser and its already consumed first event with a source key.
     ///
     /// Both the supplied event and subsequent parser results retain `source_id`.
+    /// See [`Self::push_custom_parser_with_current`] for anchor preparation and event filtering.
     pub fn push_custom_parser_with_current_and_source_id(
         &mut self,
         parser: Parser<'input, T>,
@@ -680,7 +677,6 @@ where
     ) {
         self.push_custom_parser_with_current(parser, name, current);
         self.set_pushed_source_id(source_id);
-        self.current_source_id = Some(source_id);
     }
 
     /// Return the anchor offset that a newly pushed parser should inherit.
@@ -733,8 +729,9 @@ where
     ///
     /// This shares iteration and lookahead state with [`ParserTrait::peek`] and
     /// [`Iterator::next`]. A result buffered by `peek` retains its original key even if another
-    /// parser is subsequently pushed. An error retains the failing key after that source is
-    /// popped. Sources pushed through the ordinary methods have no key.
+    /// parser is subsequently pushed. Pushing after a peeked stream end replaces that end with
+    /// the new source. An error retains the failing key after that source is popped. Sources
+    /// pushed through the ordinary methods have no key.
     pub fn next_sourced(&mut self) -> Option<Sourced<ParseResult<'input>>> {
         let value = self.next_event()?;
         Some(Sourced {
@@ -789,12 +786,7 @@ where
             };
 
             self.emitted_source_id = any_parser.source_id();
-            let res = match any_parser {
-                AnyParser::String { parser, .. } => parser.next_event(),
-                AnyParser::Iter { parser, .. } => parser.next_event(),
-                AnyParser::Custom { parser, .. } => parser.next_event(),
-                AnyParser::Replay { parser, .. } => parser.next_event(),
-            };
+            let res = any_parser.next_event();
 
             #[cfg(feature = "comments")]
             if let Some(&(depth, span)) = self.pending_document_ends.last() {
@@ -849,12 +841,7 @@ where
                     {
                         // Without comment events, completion can be checked immediately without
                         // retaining a pending end span or allocating continuation state.
-                        let next = match self.parsers.last_mut().unwrap() {
-                            AnyParser::String { parser, .. } => parser.next_event(),
-                            AnyParser::Iter { parser, .. } => parser.next_event(),
-                            AnyParser::Custom { parser, .. } => parser.next_event(),
-                            AnyParser::Replay { parser, .. } => parser.next_event(),
-                        };
+                        let next = self.parsers.last_mut().unwrap().next_event();
                         match next {
                             Some(Ok((Event::StreamEnd, _))) | None => {
                                 self.pop_parser_and_propagate_anchor_offset();
@@ -908,58 +895,22 @@ where
     T: BorrowedInput<'input>,
 {
     fn peek(&mut self) -> Option<Result<&(Event<'input>, Span), ScanError>> {
-        if let Some(ref x) = self.current {
-            Some(Ok(x))
-        } else if let Some(error) = &self.current_error {
-            Some(Err(error.clone()))
-        } else {
-            if self.stream_end_emitted {
-                return None;
-            }
-            match self.next_event_impl() {
-                Ok(token) => {
-                    self.current = Some(token);
-                    self.current_source_id = self.emitted_source_id;
-                    Some(Ok(self.current.as_ref().unwrap()))
-                }
-                Err(e) => {
-                    self.current_error = Some(e.clone());
-                    self.current_error_source_id = self.emitted_source_id;
-                    Some(Err(e))
-                }
-            }
-        }
-    }
-
-    fn next_event(&mut self) -> Option<ParseResult<'input>> {
-        if let Some(error) = self.current_error.take() {
-            self.emitted_source_id = self.current_error_source_id.take();
-            self.stream_end_emitted = true;
-            return Some(Err(error));
-        }
-
-        if let Some(token) = self.current.take() {
-            self.emitted_source_id = self.current_source_id.take();
-            if let Event::StreamEnd = token.0 {
-                self.stream_end_emitted = true;
-            }
-            return Some(Ok(token));
-        }
         if self.stream_end_emitted {
             return None;
         }
-        match self.next_event_impl() {
-            Ok(token) => {
-                if let Event::StreamEnd = token.0 {
-                    self.stream_end_emitted = true;
-                }
-                Some(Ok(token))
-            }
-            Err(e) => {
-                self.stream_end_emitted = true;
-                Some(Err(e))
-            }
+        if self.peeked.is_none() {
+            self.peeked = Some(self.next_event_impl());
         }
+        Some(self.peeked.as_ref()?.as_ref().map_err(Clone::clone))
+    }
+
+    fn next_event(&mut self) -> Option<ParseResult<'input>> {
+        if self.stream_end_emitted {
+            return None;
+        }
+        let result = self.peeked.take().unwrap_or_else(|| self.next_event_impl());
+        self.stream_end_emitted = matches!(result, Err(_) | Ok((Event::StreamEnd, _)));
+        Some(result)
     }
 
     fn load<R: SpannedEventReceiver<'input>>(

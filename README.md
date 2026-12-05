@@ -692,7 +692,8 @@ integration tests compare real parser values. When testing an extracted crate pa
 enable the feature explicitly; the YAML suite still requires a repository checkout.
 Use `support::assert_events_eq!` for expected event traces that include metadata, or
 `support::assert_spanned_events_eq!` when also comparing spans. These repository test helpers
-check extended details explicitly and accept the same optional failure message as `assert_eq!`.
+check omitted-node flags in every build and block headers and document-end markers with
+`extended_details`. Both accept the same optional failure message as `assert_eq!`.
 Ordinary `assert_eq!` deliberately checks only the core output, even when an expected value
 spells out a metadata flag.
 Downstream tests can enable `test_equality` without changing ordinary dependency builds:

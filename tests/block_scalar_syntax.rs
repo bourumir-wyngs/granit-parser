@@ -680,6 +680,27 @@ fn header_only_eof_uses_minimum_inferred_content_indent() {
 }
 
 #[test]
+fn root_header_at_eof_reports_the_configured_indentation_floor() {
+    for indicator in ['|', '>'] {
+        for suffix in ["", "\n", " # comment", " # comment\r\n"] {
+            let source = format!("{indicator}{suffix}");
+            let options = granit_parser::options! { block_scalar_indent_at_least_one: true };
+            let parsed = Parser::new_from_str_with_options(&source, options.clone())
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            let streamed = Parser::new_from_iter_with_options(source.chars(), options)
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            for events in [parsed, streamed] {
+                let (value, _, syntax, _) = block_scalar(&events);
+                assert_eq!(value, "");
+                assert_eq!(syntax.content_indent, 1, "{source:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn recovered_block_headers_keep_the_original_source_origin_on_every_backend() {
     fn recover<'input, I: BorrowedInput<'input>>(
         mut parser: Parser<'input, I>,
