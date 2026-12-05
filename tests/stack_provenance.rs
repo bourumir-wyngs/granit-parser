@@ -1,6 +1,6 @@
 use granit_parser::{
-    ErrorKind, Event, Marker, Parser, ParserStack, ParserTrait, ReplayParser, ScalarStyle, SourceId,
-    Span, StrInput,
+    ErrorKind, Event, Marker, Parser, ParserStack, ParserTrait, ReplayParser, ScalarStyle,
+    SourceId, Span, StrInput,
 };
 
 #[test]
