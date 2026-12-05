@@ -34,7 +34,11 @@ pub struct ReplayParser<'input> {
 }
 
 impl<'input> ReplayParser<'input> {
-    /// Create a parser that replays `events` and starts anchor allocation at `anchor_offset`.
+    /// Replay `events` with their recorded anchor IDs and start the counter at `anchor_offset`.
+    ///
+    /// The counter advances as anchored events are consumed. If another parser may be pushed
+    /// during replay, pass the recording parser's [`Parser::anchor_offset`] after collecting
+    /// the events to reserve the IDs in unread events as well.
     #[must_use]
     pub fn new(events: Vec<(Event<'input>, Span)>, anchor_offset: usize) -> Self {
         Self {
@@ -600,8 +604,10 @@ where
     ///
     /// This is used when the caller has already consumed the parser's first event before deciding
     /// to place it on the stack. The event follows the same filtering rules as subsequent events
-    /// from this source. If the stack has a parent, seed the parser with
-    /// [`Self::current_anchor_offset`] before reading anchored nodes so their IDs are distinct.
+    /// from this source. Before reading anchored nodes, call
+    /// `parser.set_anchor_offset(parser.anchor_offset().max(stack.current_anchor_offset()))`.
+    /// This preserves the parser's starting ID when the stack's offset is zero. For a replay
+    /// parent, reserve its unread anchor IDs as described in [`ReplayParser::new`].
     pub fn push_custom_parser_with_current(
         &mut self,
         mut parser: Parser<'input, T>,

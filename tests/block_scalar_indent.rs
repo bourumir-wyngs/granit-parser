@@ -109,15 +109,56 @@ fn the_floor_leaves_column_zero_character_errors_for_the_next_token() {
 }
 
 #[test]
-fn the_floor_rejects_a_tab_at_column_zero_after_leading_blank_lines() {
+fn the_floor_reports_column_zero_tabs_before_content_at_their_source_location() {
     for header in ["|", ">"] {
-        for blank_lines in ["", "\n", "\r\n\r\n"] {
-            let input = format!("{header}\n{blank_lines}\t# comment\n");
+        for (body, error_line) in [("", 2), ("\n", 3), ("\r\n\r\n", 4)] {
+            let input = format!("{header}\n{body}\t# comment\n");
             for tokens in scan_both_inputs(&input) {
                 let [Ok(_), Err(error)] = tokens.as_slice() else {
                     panic!("unexpected tokens for {input:?}: {tokens:?}");
                 };
                 assert_eq!(error.kind(), &ErrorKind::TabAtBlockScalarStart, "{input:?}");
+                assert_eq!(
+                    (error.marker().line(), error.marker().col()),
+                    (error_line, 0),
+                    "{input:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_column_zero_tab_after_indented_block_content_is_scanned_as_separation() {
+    for input in [
+        "|\n  text\n\t# comment\n",
+        "--- |\n  text\n\t\n...\n",
+        "a: |\n  text\n\t# comment\n",
+        "|2\n  text\n\t# comment\n",
+        ">\n  text\n\t# comment\n",
+    ] {
+        let options = options! { block_scalar_indent_at_least_one: true };
+        let parsed = Parser::new_from_str_with_options(input, options.clone())
+            .collect::<Result<Vec<_>, _>>();
+        let streamed = Parser::new_from_iter_with_options(input.chars(), options).collect();
+        for result in [parsed, streamed] {
+            let events = result.unwrap_or_else(|error| panic!("{input:?}: {error}"));
+            assert!(matches!(events.last(), Some((Event::StreamEnd { .. }, _))));
+            let block_values = events
+                .iter()
+                .filter_map(|(event, _)| event.scalar())
+                .filter(|(_, style)| {
+                    matches!(style.kind(), ScalarKind::Literal | ScalarKind::Folded)
+                })
+                .map(|(value, _)| value);
+            assert!(block_values.eq(["text\n"]), "{input:?}");
+            #[cfg(feature = "comments")]
+            {
+                let comments = events.iter().filter_map(|(event, _)| match event {
+                    Event::Comment { value, .. } => Some(value.as_ref()),
+                    _ => None,
+                });
+                assert!(comments.eq(input.contains('#').then_some(" comment")), "{input:?}");
             }
         }
     }

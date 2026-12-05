@@ -163,7 +163,7 @@ fn primed_child_preserves_allocated_anchor_ids_and_propagates_its_next_id() {
         .find_map(|result| result.unwrap().0.anchor_id())
         .unwrap();
     let mut child = Parser::new(StrInput::new("&seq [ &item value, *seq, *item ]"));
-    child.set_anchor_offset(stack.current_anchor_offset());
+    child.set_anchor_offset(child.anchor_offset().max(stack.current_anchor_offset()));
     let current = child.nth(2).unwrap().unwrap();
     let seq = current.0.anchor_id().unwrap();
     assert_eq!(seq, before + 1);
@@ -181,6 +181,47 @@ fn primed_child_preserves_allocated_anchor_ids_and_propagates_its_next_id() {
     assert_eq!(stack.next().unwrap().unwrap().0.alias_id(), Some(item));
     let after = stack.find_map(|result| result.unwrap().0.anchor_id());
     assert_eq!(after, Some(item + 1));
+}
+
+#[test]
+fn primed_child_keeps_unread_replay_anchors_distinct() {
+    let mut recording = Parser::new_from_str("[&p parent, *p]");
+    let events = recording.by_ref().collect::<Result<Vec<_>, _>>().unwrap();
+    let replay = ReplayParser::new(events, recording.anchor_offset());
+    let mut stack: ParserStack<'_> = ParserStack::new();
+    stack.push_replay_parser(replay, "parent".into());
+    assert!(matches!(
+        stack.nth(2).unwrap().unwrap().0,
+        Event::SequenceStart { .. }
+    ));
+
+    let mut child = Parser::new_from_str("&c [*c]");
+    child.set_anchor_offset(child.anchor_offset().max(stack.current_anchor_offset()));
+    let current = child.nth(2).unwrap().unwrap();
+    stack.push_custom_parser_with_current(child, "child".into(), current);
+
+    assert_eq!(stack.next().unwrap().unwrap().0.anchor_id(), Some(2));
+    assert_eq!(stack.next().unwrap().unwrap().0.alias_id(), Some(2));
+    assert!(matches!(
+        stack.next().unwrap().unwrap().0,
+        Event::SequenceEnd { .. }
+    ));
+    assert_eq!(stack.next().unwrap().unwrap().0.anchor_id(), Some(1));
+    assert_eq!(stack.next().unwrap().unwrap().0.alias_id(), Some(1));
+}
+
+#[test]
+fn primed_child_keeps_its_first_anchor_id_above_a_zero_replay_offset() {
+    let mut stack: ParserStack<'_> = ParserStack::new();
+    stack.push_replay_parser(ReplayParser::new(Vec::new(), 0), "parent".into());
+    assert_eq!(stack.current_anchor_offset(), 0);
+
+    let mut child = Parser::new_from_str("&c [*c]");
+    child.set_anchor_offset(child.anchor_offset().max(stack.current_anchor_offset()));
+    let current = child.nth(2).unwrap().unwrap();
+    stack.push_custom_parser_with_current(child, "child".into(), current);
+    assert_eq!(stack.next().unwrap().unwrap().0.anchor_id(), Some(1));
+    assert_eq!(stack.next().unwrap().unwrap().0.alias_id(), Some(1));
 }
 
 #[test]

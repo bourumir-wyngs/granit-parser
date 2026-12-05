@@ -3700,10 +3700,7 @@ impl<'input, T: BorrowedInput<'input>> Scanner<'input, T> {
         }
 
         if self.input.look_ch() == '\t' {
-            return Err(ScanError::from_kind(
-                header_start,
-                ErrorKind::TabAtBlockScalarStart,
-            ));
+            return Err(self.scan_error(ErrorKind::TabAtBlockScalarStart));
         }
 
         if increment > 0 {
@@ -3730,6 +3727,9 @@ impl<'input, T: BorrowedInput<'input>> Scanner<'input, T> {
             self.options.block_scalar_indent_at_least_one && self.indent < 0 && increment == 0;
         let indent_floor_applied = root_indent_floor && indent == 0;
         if indent_floor_applied {
+            if self.input.peek() == '\t' {
+                return Err(self.scan_error(ErrorKind::TabAtBlockScalarStart));
+            }
             indent = 1;
         }
 
@@ -3857,16 +3857,8 @@ impl<'input, T: BorrowedInput<'input>> Scanner<'input, T> {
             self.skip_block_scalar_indent(indent, &mut trailing_breaks);
         }
 
-        if root_indent_floor && self.mark.col == 0 {
-            // A tab cannot provide the required indentation. Any other column-zero
-            // character belongs to the next token and is validated when it is scanned.
-            if self.input.peek() == '\t' {
-                return Err(ScanError::from_kind(
-                    header_start,
-                    ErrorKind::TabAtBlockScalarStart,
-                ));
-            }
-        } else {
+        // With the root floor enabled, a column-zero character belongs to the next token.
+        if !root_indent_floor || self.mark.col != 0 {
             self.ensure_current_char_is_printable()?;
         }
 

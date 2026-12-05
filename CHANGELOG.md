@@ -10,9 +10,11 @@
   auto-detected block scalar gets at least one column of indentation, as in libyaml: a
   column-0 line after a top-level `|` or `>` ends the scalar and is scanned as the next token.
   YAML 1.2.2 (9.1.3, example 9.3) permits column-0 block scalar content.
-- With the indentation floor enabled, validate tab indentation after leading blank lines,
-  emit the completed scalar before reporting an invalid character on the next column-0 line,
-  and report a minimum content indentation of one for a root header ending at EOF.
+- With the indentation floor enabled, a column-0 tab before the first content line is
+  diagnosed at the tab, including after leading blank lines. After indented content, a
+  tab-prefixed comment or blank line terminates the scalar normally. The scanner emits
+  the scalar before reporting an invalid character on the next column-0 line and reports
+  a minimum content indentation of one for a root header ending at EOF.
 
 **Source syntax and API migration**
 
