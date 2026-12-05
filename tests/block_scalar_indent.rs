@@ -158,7 +158,10 @@ fn a_column_zero_tab_after_indented_block_content_is_scanned_as_separation() {
                     Event::Comment { value, .. } => Some(value.as_ref()),
                     _ => None,
                 });
-                assert!(comments.eq(input.contains('#').then_some(" comment")), "{input:?}");
+                assert!(
+                    comments.eq(input.contains('#').then_some(" comment")),
+                    "{input:?}"
+                );
             }
         }
     }
