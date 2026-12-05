@@ -183,6 +183,13 @@ pub enum ErrorKind {
     MissingDocumentEndBeforeDirective,
     /// The parser ran out of representable anchor identifiers.
     AnchorCountOverflow,
+    /// An anchor definition or alias from a primed parser used an ID reserved by the stack.
+    AnchorIdCollision {
+        /// The ID defined or referenced by the event.
+        anchor_id: usize,
+        /// The stack's next available anchor ID when the parser was pushed.
+        first_free_id: usize,
+    },
     /// An alias referred to an unknown anchor.
     UnknownAnchor,
     /// The parser did not find expected node content.
@@ -405,6 +412,14 @@ impl fmt::Display for ErrorKind {
             Self::AnchorCountOverflow => {
                 f.write_str("while parsing anchor, anchor count exceeded supported limit")
             }
+            Self::AnchorIdCollision {
+                anchor_id,
+                first_free_id,
+            } => write!(
+                f,
+                "anchor ID {anchor_id} is below the stack's first free ID {first_free_id}. \
+                 Seed the child parser with the stack's anchor offset before reading from it"
+            ),
             Self::UnknownAnchor => f.write_str("while parsing node, found unknown anchor"),
             Self::ExpectedNodeContent => {
                 f.write_str("while parsing a node, did not find expected node content")

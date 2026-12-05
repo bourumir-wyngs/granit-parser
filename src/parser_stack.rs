@@ -137,6 +137,8 @@ where
         parser: Parser<'input, T>,
         /// Event consumed by the caller before pushing this parser.
         primed: Option<(Event<'input>, Span)>,
+        /// First ID available to a primed child at push time. Zero disables the check.
+        anchor_floor: usize,
         /// Human-readable source name returned by [`ParserStack::stack`].
         name: String,
         /// Opaque caller-supplied source identity.
@@ -171,8 +173,29 @@ where
         match self {
             Self::String { parser, .. } => parser.next_event(),
             Self::Iter { parser, .. } => parser.next_event(),
-            Self::Custom { parser, primed, .. } => {
-                primed.take().map(Ok).or_else(|| parser.next_event())
+            Self::Custom {
+                parser,
+                primed,
+                anchor_floor,
+                ..
+            } => {
+                let result = primed.take().map(Ok).or_else(|| parser.next_event());
+                if *anchor_floor == 0 {
+                    return result;
+                }
+                let Some(Ok((event, span))) = &result else {
+                    return result;
+                };
+                match event.anchor_id().or_else(|| event.alias_id()) {
+                    Some(anchor_id) if anchor_id < *anchor_floor => {
+                        let kind = ErrorKind::AnchorIdCollision {
+                            anchor_id,
+                            first_free_id: *anchor_floor,
+                        };
+                        Some(Err(ScanError::from_kind(span.start, kind)))
+                    }
+                    _ => result,
+                }
             }
             Self::Replay { parser, .. } => parser.next_event(),
         }
@@ -577,6 +600,7 @@ where
         self.parsers.push(AnyParser::Custom {
             parser,
             primed: None,
+            anchor_floor: 0,
             name,
             source_id: None,
         });
@@ -608,6 +632,10 @@ where
     /// `parser.set_anchor_offset(parser.anchor_offset().max(stack.current_anchor_offset()))`.
     /// This preserves the parser's starting ID when the stack's offset is zero. For a replay
     /// parent, reserve its unread anchor IDs as described in [`ReplayParser::new`].
+    /// If [`Event::anchor_id`] or [`Event::alias_id`] yields an ID below the stack's offset
+    /// at push time, reading that event returns [`ErrorKind::AnchorIdCollision`]. This can
+    /// happen if the child read an anchor before being seeded, or if the parent advanced
+    /// after seeding.
     pub fn push_custom_parser_with_current(
         &mut self,
         mut parser: Parser<'input, T>,
@@ -615,12 +643,12 @@ where
         current: (Event<'input>, Span),
     ) {
         self.prepare_for_push();
-        if let Some(parent) = self.parsers.last() {
-            parser.set_anchor_offset(parser.anchor_offset().max(parent.anchor_offset()));
-        }
+        let anchor_floor = self.current_anchor_offset();
+        parser.set_anchor_offset(parser.anchor_offset().max(anchor_floor));
         self.parsers.push(AnyParser::Custom {
             parser,
             primed: Some(current),
+            anchor_floor,
             name,
             source_id: None,
         });

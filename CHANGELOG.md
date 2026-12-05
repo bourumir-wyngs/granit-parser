@@ -27,6 +27,8 @@
 - Pushing a custom parser with an already-read event preserves pending lookahead and the
   child's next anchor ID. The stack applies its usual nested boundary and comment handling
   to that event.
+- Reading a primed child's anchor or alias below the stack's offset at push time returns
+  `ErrorKind::AnchorIdCollision`.
 
 - Add `extended_details` (default off) for new block-header metadata and the document-end
   `explicit` flag. Without it, the fields and their
