@@ -1,6 +1,6 @@
 # Changelog
 
-## 3.0.0 (breaking changes)
+## 3.0.1 (breaking changes)
 
 **Block scalar parsing and packaging**
 
@@ -75,6 +75,8 @@
   Add `ScalarKind` and optional style predicates for category checks independent of metadata.
 - With `extended_details`, add `Event::DocumentEnd { explicit }` to distinguish a written
   `...` marker from an implicit document end.
+
+## 3.0.0 Retracted
 
 ## 2.2.0
 
