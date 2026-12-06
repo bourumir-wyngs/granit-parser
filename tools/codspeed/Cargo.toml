@@ -18,7 +18,7 @@ debug_prints = ["std", "granit-parser/debug_prints"]
 granit-parser = { path = "../..", default-features = false }
 
 [dev-dependencies]
-divan = { version = "5.0.2", package = "codspeed-divan-compat" }
+divan = { version = "6", package = "codspeed-divan-compat" }
 
 [[bench]]
 name = "parser"
