@@ -214,8 +214,15 @@ where
             Self::String { parser, .. } => parser.proceed_next_document(),
             Self::Iter { parser, .. } => parser.proceed_next_document(),
             Self::Custom { parser, primed, .. } => {
-                *primed = None;
-                parser.proceed_next_document()
+                match primed {
+                    Some((Event::StreamEnd, _)) => return Ok(false),
+                    #[cfg(feature = "comments")]
+                    Some((Event::Comment { .. }, _)) if parser.at_document_end() => {}
+                    _ => *primed = None,
+                }
+                parser
+                    .proceed_next_document()
+                    .inspect_err(|_| *primed = None)
             }
             Self::Replay { parser, .. } => Ok(parser.proceed_next_document()),
         }
@@ -446,6 +453,9 @@ where
     #[cfg(feature = "comments")]
     pending_document_ends: Vec<(usize, Span)>,
     peeked: Option<ParseResult<'input>>,
+    /// A child may be pushed after peeking, so record comment provenance at peek time.
+    #[cfg(feature = "comments")]
+    peeked_root_comment: bool,
     /// Source of the buffered or most recently emitted result, including popped sources.
     emitted_source_id: Option<SourceId>,
     stream_end_emitted: bool,
@@ -483,6 +493,8 @@ where
             #[cfg(feature = "comments")]
             pending_document_ends: Vec::new(),
             peeked: None,
+            #[cfg(feature = "comments")]
+            peeked_root_comment: false,
             emitted_source_id: None,
             stream_end_emitted: false,
             include_resolver: None,
@@ -523,20 +535,17 @@ where
         if self.recovery != DocumentRecovery::Enabled {
             return Ok(false);
         }
-        // Stack lookahead has already consumed the event from its parser. Keep a
-        // root comment after DocumentEnd, but never a comment from an include.
-        #[cfg(feature = "comments")]
-        let keep_comment = matches!(self.peeked, Some(Ok((Event::Comment { .. }, _))))
-            && matches!(self.parsers.as_slice(), [root] if root.at_document_end());
-        #[cfg(not(feature = "comments"))]
-        let keep_comment = false;
-
         while self.parsers.len() > 1 {
             self.pop_parser_and_propagate_anchor_offset();
         }
         let Some(root) = self.parsers.last_mut() else {
             return Ok(false);
         };
+        #[cfg(feature = "comments")]
+        let keep_comment = self.peeked_root_comment && root.at_document_end();
+        #[cfg(not(feature = "comments"))]
+        let keep_comment = false;
+
         let result = root.proceed_next_document();
         if !keep_comment || result.is_err() {
             self.peeked = None;
@@ -1066,6 +1075,11 @@ where
         }
         if self.peeked.is_none() {
             self.peeked = Some(self.next_event_impl());
+            #[cfg(feature = "comments")]
+            {
+                self.peeked_root_comment = self.parsers.len() == 1
+                    && matches!(self.peeked, Some(Ok((Event::Comment { .. }, _))));
+            }
         }
         Some(self.peeked.as_ref()?.as_ref().map_err(Clone::clone))
     }

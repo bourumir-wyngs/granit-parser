@@ -164,6 +164,28 @@ fn primed_root_event_is_discarded_when_recovering_before_the_first_read() {
     assert_healthy_document(stack);
 }
 
+#[test]
+fn primed_comment_or_stream_end_after_a_document_keeps_its_span() {
+    for (source, has_next) in [
+        ("first\n...\n", false),
+        #[cfg(feature = "comments")]
+        ("first\n...\n# between\n---\nhealthy\n", true),
+    ] {
+        let mut stack: ParserStack<'_> = ParserStack::new().with_document_recovery();
+        let mut parser = Parser::new_from_str(source);
+        while !matches!(parser.next().unwrap().unwrap().0, Event::DocumentEnd { .. }) {}
+        let current = parser.next().unwrap().unwrap();
+        stack.push_custom_parser_with_current(parser, "root".into(), current.clone());
+        assert_eq!(stack.proceed_next_document().unwrap(), has_next);
+        assert_eq!(stack.next().unwrap().unwrap(), current);
+        if has_next {
+            assert_healthy_document(stack);
+        } else {
+            assert!(stack.next().is_none());
+        }
+    }
+}
+
 fn root_stack(source: &'static str, replay: bool) -> ParserStack<'static> {
     let mut stack = ParserStack::new().with_document_recovery();
     let mut parser = Parser::new_from_str(source);
@@ -222,6 +244,7 @@ fn peeked_comments_after_document_end_survive_lookahead_even_at_eof() {
             while !matches!(stack.next().unwrap().unwrap().0, Event::DocumentEnd { .. }) {}
             let comment = stack.peek().unwrap().unwrap().clone();
             assert!(matches!(comment.0, Event::Comment { .. }));
+            stack.push_str_parser(Parser::new_from_str("child"), "child".into());
             assert_eq!(stack.proceed_next_document().unwrap(), has_next);
             if !has_next {
                 assert!(!stack.proceed_next_document().unwrap());
@@ -236,6 +259,19 @@ fn peeked_comments_after_document_end_survive_lookahead_even_at_eof() {
             }
         }
     }
+}
+
+#[cfg(feature = "comments")]
+#[test]
+fn a_peeked_child_comment_is_discarded_even_when_the_root_is_between_documents() {
+    let mut stack = root_stack("first\n...\n---\nhealthy\n", false);
+    while !matches!(stack.next().unwrap().unwrap().0, Event::DocumentEnd { .. }) {}
+    let child = Parser::new_from_str("# from child\nchild\n");
+    stack.push_str_parser(child, "child".into());
+    let (event, _) = stack.peek().unwrap().unwrap();
+    assert!(matches!(event, Event::Comment { .. }));
+    assert!(stack.proceed_next_document().unwrap());
+    assert_healthy_document(stack);
 }
 
 #[cfg(feature = "comments")]
