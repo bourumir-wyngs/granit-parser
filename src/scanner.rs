@@ -2005,6 +2005,11 @@ impl<'input, T: BorrowedInput<'input>> Scanner<'input, T> {
         self.token_available = true;
     }
 
+    /// Whether this scanner has already recorded a terminal failure from its input.
+    pub(crate) fn has_source_error(&self) -> bool {
+        self.source_error.is_some()
+    }
+
     /// Source failures cannot be recovered by discarding YAML syntax.
     pub(crate) fn check_source_error(&mut self) -> ScanResult {
         if let Some(kind) = self.input.take_source_error() {

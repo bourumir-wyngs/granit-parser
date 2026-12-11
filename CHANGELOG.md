@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Added `ParserStack::with_document_recovery()` and `proceed_next_document()`
+  to report a malformed document and continue at the next root document
+  boundary, including when the error occurred in an included source.
+
 ## 3.0.1 (breaking changes)
 
 **Block scalar parsing and packaging**

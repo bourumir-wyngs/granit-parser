@@ -1519,6 +1519,11 @@ where
 }
 
 impl<'input, T: BorrowedInput<'input>> Parser<'input, T> {
+    /// Whether the input adapter has reported a terminal failure.
+    pub(crate) fn has_source_error(&self) -> bool {
+        self.scanner.has_source_error()
+    }
+
     /// Return the next anchor ID that will be assigned by this parser.
     #[must_use]
     pub fn anchor_offset(&self) -> usize {

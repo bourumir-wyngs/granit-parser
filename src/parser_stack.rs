@@ -160,6 +160,38 @@ where
     I: Iterator<Item = char>,
     T: BorrowedInput<'input>,
 {
+    fn has_source_error(&self) -> bool {
+        match self {
+            Self::String { parser, .. } => parser.has_source_error(),
+            Self::Iter { parser, .. } => parser.has_source_error(),
+            Self::Custom { parser, .. } => parser.has_source_error(),
+            Self::Replay { .. } => false,
+        }
+    }
+
+    fn proceed_next_document(&mut self) -> Result<bool, ScanError> {
+        match self {
+            Self::String { parser, .. } => parser.proceed_next_document(),
+            Self::Iter { parser, .. } => parser.proceed_next_document(),
+            Self::Custom { parser, primed, .. } => {
+                *primed = None;
+                parser.proceed_next_document()
+            }
+            Self::Replay { parser, .. } => {
+                while let Some((event, _)) = parser.events.as_slice().first() {
+                    match event {
+                        Event::DocumentStart { .. } => return Ok(true),
+                        Event::StreamEnd => break,
+                        _ => {
+                            parser.next_event();
+                        }
+                    }
+                }
+                Ok(false)
+            }
+        }
+    }
+
     fn name(&self) -> &str {
         match self {
             Self::String { name, .. }
@@ -340,6 +372,14 @@ where
 {
 }
 
+/// Whether to retain the root parser for an explicit recovery request.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DocumentRecovery {
+    Disabled,
+    Enabled,
+    Pending,
+}
+
 /// A parser implementation that uses a stack for include-style parsing.
 ///
 /// Note: `ParserStack` deliberately suppresses nested [`Event::StreamStart`] /
@@ -371,6 +411,7 @@ where
     T: BorrowedInput<'input>,
 {
     options: Options,
+    recovery: DocumentRecovery,
     parsers: Vec<AnyParser<'input, I, T>>,
     /// Stack depths and end spans of nested documents whose trailing comments are being read.
     #[cfg(feature = "comments")]
@@ -408,6 +449,7 @@ where
     pub fn with_options(options: Options) -> Self {
         Self {
             options,
+            recovery: DocumentRecovery::Disabled,
             parsers: Vec::new(),
             #[cfg(feature = "comments")]
             pending_document_ends: Vec::new(),
@@ -416,6 +458,48 @@ where
             stream_end_emitted: false,
             include_resolver: None,
         }
+    }
+
+    /// Retain the root parser after a syntax error so the caller can resume at a
+    /// later root document with [`Self::proceed_next_document`].
+    ///
+    /// Iteration still yields the original error and stops until recovery is requested.
+    /// An input adapter failure remains terminal and releases its failing parser immediately.
+    #[must_use]
+    pub fn with_document_recovery(mut self) -> Self {
+        self.recovery = DocumentRecovery::Enabled;
+        self
+    }
+
+    /// After a parse error, abandon the current root document and its included sources.
+    ///
+    /// Enable this with [`Self::with_document_recovery`] before parsing. Returns
+    /// `true` if another root document remains, even if it is empty or malformed.
+    /// Returns `false` at EOF or when there is no recoverable error. Callers discard
+    /// partial nodes from the abandoned document. Subsequent events retain the root
+    /// source ID, original spans and anchor numbering.
+    ///
+    /// # Errors
+    /// A failure while scanning to the next boundary is returned and ends iteration.
+    pub fn proceed_next_document(&mut self) -> Result<bool, ScanError> {
+        if self.recovery != DocumentRecovery::Pending {
+            return Ok(false);
+        }
+        while self.parsers.len() > 1 {
+            self.pop_parser_and_propagate_anchor_offset();
+        }
+        let Some(root) = self.parsers.last_mut() else {
+            return Ok(false);
+        };
+        self.emitted_source_id = root.source_id();
+        self.peeked = None;
+        self.recovery = DocumentRecovery::Enabled;
+        let result = root.proceed_next_document();
+        self.stream_end_emitted = result.is_err();
+        if self.stream_end_emitted {
+            self.parsers.pop();
+        }
+        result
     }
 
     /// Set the resolver used by [`Self::push_include`].
@@ -782,6 +866,24 @@ where
         }
     }
 
+    fn abandon_failed_source(&mut self, error: ScanError) -> ScanError {
+        let error = self.contextualize_error(error);
+        if self.recovery != DocumentRecovery::Disabled
+            && !self
+                .parsers
+                .last()
+                .expect("active parser")
+                .has_source_error()
+        {
+            self.recovery = DocumentRecovery::Pending;
+            if self.parsers.len() == 1 {
+                return error;
+            }
+        }
+        self.pop_parser_and_propagate_anchor_offset();
+        error
+    }
+
     fn propagate_anchor_offset_from_popped(&mut self, popped: &AnyParser<'input, I, T>) {
         if let Some(parent) = self.parsers.last_mut() {
             let next_offset = parent.anchor_offset().max(popped.anchor_offset());
@@ -828,12 +930,10 @@ where
                     && matches!(&res, Some(Ok((event, _)))
                         if !matches!(event, Event::Comment { .. } | Event::StreamEnd))
                 {
-                    let error = self.contextualize_error(ScanError::from_kind(
+                    return Err(self.abandon_failed_source(ScanError::from_kind(
                         span.start,
                         ErrorKind::MultipleDocumentsUnsupported,
-                    ));
-                    self.pop_parser_and_propagate_anchor_offset();
-                    return Err(error);
+                    )));
                 }
             }
 
@@ -856,9 +956,7 @@ where
                     self.pop_parser_and_propagate_anchor_offset();
                 }
                 Some(Err(e)) => {
-                    let e = self.contextualize_error(e);
-                    self.pop_parser_and_propagate_anchor_offset();
-                    return e.into_result();
+                    return self.abandon_failed_source(e).into_result();
                 }
                 Some(Ok((event @ Event::DocumentEnd { .. }, span))) => {
                     if self.parsers.len() == 1 {
@@ -881,17 +979,13 @@ where
                                 self.pop_parser_and_propagate_anchor_offset();
                             }
                             Some(Err(error)) => {
-                                let error = self.contextualize_error(error);
-                                self.pop_parser_and_propagate_anchor_offset();
-                                return Err(error);
+                                return Err(self.abandon_failed_source(error));
                             }
                             Some(Ok(_)) => {
-                                let error = self.contextualize_error(ScanError::from_kind(
+                                return Err(self.abandon_failed_source(ScanError::from_kind(
                                     span.start,
                                     ErrorKind::MultipleDocumentsUnsupported,
-                                ));
-                                self.pop_parser_and_propagate_anchor_offset();
-                                return Err(error);
+                                )));
                             }
                         }
                     }
