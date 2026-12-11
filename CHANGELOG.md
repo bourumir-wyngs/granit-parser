@@ -3,8 +3,9 @@
 ## Unreleased
 
 - Added `ParserStack::with_document_recovery()` and `proceed_next_document()`
-  to report a malformed document and continue at the next root document
-  boundary, including when the error occurred in an included source.
+  to skip a root document or resume after a parse error or failed `push_include()`.
+  Recovery discards active includes and preserves comments between root documents.
+  Callers can retry after a comment-buffer limit error. Input failures remain terminal.
 
 ## 3.0.1 (breaking changes)
 

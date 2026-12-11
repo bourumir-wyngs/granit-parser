@@ -1524,6 +1524,12 @@ impl<'input, T: BorrowedInput<'input>> Parser<'input, T> {
         self.scanner.has_source_error()
     }
 
+    /// Whether a comment read by the stack is between documents.
+    #[cfg(feature = "comments")]
+    pub(crate) fn at_document_end(&self) -> bool {
+        self.at_document_end
+    }
+
     /// Return the next anchor ID that will be assigned by this parser.
     #[must_use]
     pub fn anchor_offset(&self) -> usize {

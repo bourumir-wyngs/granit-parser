@@ -31,6 +31,7 @@ pub struct Sourced<T> {
 pub struct ReplayParser<'input> {
     events: alloc::vec::IntoIter<(Event<'input>, Span)>,
     anchor_offset: usize,
+    at_document_end: bool,
 }
 
 impl<'input> ReplayParser<'input> {
@@ -44,6 +45,7 @@ impl<'input> ReplayParser<'input> {
         Self {
             events: events.into_iter(),
             anchor_offset,
+            at_document_end: false,
         }
     }
 
@@ -63,6 +65,29 @@ impl<'input> ReplayParser<'input> {
             self.anchor_offset = self.anchor_offset.max(anchor_id.saturating_add(1));
         }
     }
+
+    fn proceed_next_document(&mut self) -> bool {
+        // Like a live parser, skip the first document even if no events have been read.
+        while !self.at_document_end {
+            match self.events.as_slice().first() {
+                None | Some((Event::StreamEnd, _)) => return false,
+                Some(_) => {
+                    self.next_event();
+                }
+            }
+        }
+
+        // Look past comments without consuming them. At EOF repeated calls must
+        // leave both the trailing comments and the stream end available.
+        let has_next = self
+            .events
+            .as_slice()
+            .iter()
+            .take_while(|(event, _)| !matches!(event, Event::StreamEnd))
+            .any(|(event, _)| matches!(event, Event::DocumentStart { .. }));
+        self.at_document_end = !has_next;
+        has_next
+    }
 }
 
 impl<'input> ParserTrait<'input> for ReplayParser<'input> {
@@ -72,6 +97,11 @@ impl<'input> ParserTrait<'input> for ReplayParser<'input> {
 
     fn next_event(&mut self) -> Option<ParseResult<'input>> {
         let event = self.events.next()?;
+        match event.0 {
+            Event::DocumentStart { .. } => self.at_document_end = false,
+            Event::DocumentEnd { .. } => self.at_document_end = true,
+            _ => {}
+        }
         self.advance_anchor_offset(&event.0);
         Some(Ok(event))
     }
@@ -169,6 +199,16 @@ where
         }
     }
 
+    #[cfg(feature = "comments")]
+    fn at_document_end(&self) -> bool {
+        match self {
+            Self::String { parser, .. } => parser.at_document_end(),
+            Self::Iter { parser, .. } => parser.at_document_end(),
+            Self::Custom { parser, .. } => parser.at_document_end(),
+            Self::Replay { parser, .. } => parser.at_document_end,
+        }
+    }
+
     fn proceed_next_document(&mut self) -> Result<bool, ScanError> {
         match self {
             Self::String { parser, .. } => parser.proceed_next_document(),
@@ -177,18 +217,7 @@ where
                 *primed = None;
                 parser.proceed_next_document()
             }
-            Self::Replay { parser, .. } => {
-                while let Some((event, _)) = parser.events.as_slice().first() {
-                    match event {
-                        Event::DocumentStart { .. } => return Ok(true),
-                        Event::StreamEnd => break,
-                        _ => {
-                            parser.next_event();
-                        }
-                    }
-                }
-                Ok(false)
-            }
+            Self::Replay { parser, .. } => Ok(parser.proceed_next_document()),
         }
     }
 
@@ -372,12 +401,12 @@ where
 {
 }
 
-/// Whether to retain the root parser for an explicit recovery request.
+/// A terminal input failure blocks recovery even after its source has been popped.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DocumentRecovery {
     Disabled,
     Enabled,
-    Pending,
+    Terminal,
 }
 
 /// A parser implementation that uses a stack for include-style parsing.
@@ -460,46 +489,60 @@ where
         }
     }
 
-    /// Retain the root parser after a syntax error so the caller can resume at a
-    /// later root document with [`Self::proceed_next_document`].
+    /// Enable [`Self::proceed_next_document`] for skipping documents and recovering
+    /// from syntax errors in the root or an included source.
     ///
     /// Iteration still yields the original error and stops until recovery is requested.
     /// An input adapter failure remains terminal and releases its failing parser immediately.
     #[must_use]
     pub fn with_document_recovery(mut self) -> Self {
-        self.recovery = DocumentRecovery::Enabled;
+        if self.recovery == DocumentRecovery::Disabled {
+            self.recovery = DocumentRecovery::Enabled;
+        }
         self
     }
 
-    /// After a parse error, abandon the current root document and its included sources.
+    /// Abandon the current root document and its included sources.
     ///
-    /// Enable this with [`Self::with_document_recovery`] before parsing. Returns
-    /// `true` if another root document remains, even if it is empty or malformed.
-    /// Returns `false` at EOF or when there is no recoverable error. Callers discard
-    /// partial nodes from the abandoned document. Subsequent events retain the root
-    /// source ID, original spans and anchor numbering.
+    /// Enable this with [`Self::with_document_recovery`] before parsing. Call it after
+    /// a parse error, after [`Self::push_include`] fails, or to skip a healthy document.
+    /// As with [`Parser::proceed_next_document`], calling it before parsing skips the
+    /// first document. Immediately after [`Event::DocumentEnd`] it leaves the next
+    /// document ready to read. Callers must discard their own partial nodes.
+    ///
+    /// Returns `true` if another root document remains, even if empty or malformed.
+    /// At EOF it returns `false` and leaves any trailing comments and unread
+    /// [`Event::StreamEnd`] available. It also returns `false` without advancing if
+    /// recovery is disabled, no root is active, or an input failure ended parsing.
+    /// Subsequent events retain the root source ID, original spans and anchor numbering.
     ///
     /// # Errors
-    /// A failure while scanning to the next boundary is returned and ends iteration.
+    /// An input failure while seeking the boundary is terminal. If comment lookahead
+    /// exceeds the buffer limit, iteration stops but this method can be retried.
     pub fn proceed_next_document(&mut self) -> Result<bool, ScanError> {
-        if self.recovery != DocumentRecovery::Pending {
+        if self.recovery != DocumentRecovery::Enabled {
             return Ok(false);
         }
+        // Stack lookahead has already consumed the event from its parser. Keep a
+        // root comment after DocumentEnd, but never a comment from an include.
+        #[cfg(feature = "comments")]
+        let keep_comment = matches!(self.peeked, Some(Ok((Event::Comment { .. }, _))))
+            && matches!(self.parsers.as_slice(), [root] if root.at_document_end());
+        #[cfg(not(feature = "comments"))]
+        let keep_comment = false;
+
         while self.parsers.len() > 1 {
             self.pop_parser_and_propagate_anchor_offset();
         }
         let Some(root) = self.parsers.last_mut() else {
             return Ok(false);
         };
-        self.emitted_source_id = root.source_id();
-        self.peeked = None;
-        self.recovery = DocumentRecovery::Enabled;
         let result = root.proceed_next_document();
-        self.stream_end_emitted = result.is_err();
-        if self.stream_end_emitted {
-            self.parsers.pop();
+        if !keep_comment || result.is_err() {
+            self.peeked = None;
         }
-        result
+        self.stream_end_emitted = result.is_err();
+        result.map_err(|error| self.abandon_failed_source(error))
     }
 
     /// Set the resolver used by [`Self::push_include`].
@@ -868,15 +911,10 @@ where
 
     fn abandon_failed_source(&mut self, error: ScanError) -> ScanError {
         let error = self.contextualize_error(error);
-        if self.recovery != DocumentRecovery::Disabled
-            && !self
-                .parsers
-                .last()
-                .expect("active parser")
-                .has_source_error()
-        {
-            self.recovery = DocumentRecovery::Pending;
-            if self.parsers.len() == 1 {
+        if self.recovery == DocumentRecovery::Enabled {
+            if self.parsers.last().is_some_and(AnyParser::has_source_error) {
+                self.recovery = DocumentRecovery::Terminal;
+            } else if self.parsers.len() == 1 {
                 return error;
             }
         }

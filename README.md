@@ -662,10 +662,20 @@ See CHANGELOG.md for details.
 
 ### Restartable parsing
 
-Some use cases require parsing to continue after an error. `granit-parser` supports continuing past unresolved
-aliases (see [`Event::UnresolvedAlias`](https://docs.rs/granit-parser/latest/granit_parser/enum.Event.html#variant.UnresolvedAlias)), 
-and continuing with the next document after a document error using
+To continue past an unresolved alias, see [`Event::UnresolvedAlias`](https://docs.rs/granit-parser/latest/granit_parser/enum.Event.html#variant.UnresolvedAlias).
+To abandon a document after a syntax error or skip the rest of a healthy document, call
 [`Parser::proceed_next_document`](https://docs.rs/granit-parser/latest/granit_parser/struct.Parser.html#method.proceed_next_document).
+
+For streams with includes, construct the stack with `ParserStack::new().with_document_recovery()`.
+Call `stack.proceed_next_document()` after an iteration error, a failed `push_include()`, or
+whenever you want to skip the current root document. This discards all active includes.
+Discard any partial nodes in your consumer too. Without this opt-in, the stack keeps its
+usual behavior and `proceed_next_document()` returns `Ok(false)` without advancing.
+
+On an enabled stack, `Ok(true)` means another root document is ready. At EOF, `Ok(false)`
+leaves any trailing comments and the unread `StreamEnd` available. If lookahead returns
+`ErrorKind::TooManyComments`, you can retry `proceed_next_document()`. Input failures
+such as I/O and decoding errors remain terminal.
 
 ### Anchor events
 Anchors were traditionally seen as opaque numeric IDs. 
