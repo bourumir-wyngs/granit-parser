@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.1.0
 
 - Added `ParserStack::proceed_next_document()` to skip a root document or resume
   after a parse error or failed `push_include()`. Recovery discards active includes
