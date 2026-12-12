@@ -675,8 +675,10 @@ any partial nodes in your consumer too.
 
 `Ok(true)` means another root document is ready. At EOF, `Ok(false)`
 leaves any trailing comments and the unread `StreamEnd` available. If lookahead returns
-`ErrorKind::TooManyComments`, you can retry `proceed_next_document()`. Input failures
-such as I/O and decoding errors remain terminal.
+`ErrorKind::TooManyComments`, retry `proceed_next_document()` on the parser or stack.
+The retry discards the inter-document comments and keeps the next document, even if
+it starts without `---` after `...`. Input failures such as I/O and decoding errors
+remain terminal.
 
 ### Anchor events
 Anchors were traditionally seen as opaque numeric IDs. 

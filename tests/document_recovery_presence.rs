@@ -280,6 +280,8 @@ fn pending_header_probe_keeps_source_failures_terminal() {
 #[test]
 fn source_failure_while_probing_past_comments_is_terminal() {
     for failure in [
+        #[cfg(feature = "comments")]
+        ErrorKind::TooManyComments,
         ErrorKind::InputDecoding {
             message: "interrupted lookahead".into(),
         },
@@ -344,6 +346,12 @@ fn probing_respects_the_comment_buffer_limit_and_disabled_comments() {
             parser.proceed_next_document().unwrap_err().kind(),
             &ErrorKind::TooManyComments,
         );
+        assert!(!parser.proceed_next_document().unwrap());
+        assert!(matches!(
+            parser.next().unwrap().unwrap().0,
+            Event::StreamEnd { .. }
+        ));
+        assert!(parser.next().is_none());
 
         let mut parser = Parser::new_from_str_with_options(
             source,
@@ -373,5 +381,41 @@ fn probing_respects_the_comment_buffer_limit_and_disabled_comments() {
         assert!(remaining
             .iter()
             .any(|(event, _)| event.scalar().is_some_and(|(value, _)| value == "healthy")));
+    }
+}
+
+#[cfg(feature = "comments")]
+#[test]
+fn retry_after_comment_overflow_keeps_the_implicit_document() {
+    let source = "first\n...\n# one\n# two\n# three\nsecond\n---\nthird\n";
+    for limit in [0, 1] {
+        let mut parser = Parser::new_from_str_with_options(
+            source,
+            granit_parser::options! { max_buffered_comment_events: limit },
+        );
+        let error = parser.proceed_next_document().unwrap_err();
+        assert_eq!(error.kind(), &ErrorKind::TooManyComments);
+        assert!(parser.next().is_none());
+
+        assert!(parser.proceed_next_document().unwrap());
+        assert!(matches!(
+            parser.next().unwrap().unwrap().0,
+            Event::DocumentStart {
+                explicit: false,
+                ..
+            }
+        ));
+        let (node, span) = parser.next().unwrap().unwrap();
+        assert_eq!(node.scalar().unwrap().0, "second");
+        assert_eq!(span.start.line(), 6);
+        assert!(parser.proceed_next_document().unwrap());
+        assert!(matches!(
+            parser.next().unwrap().unwrap().0,
+            Event::DocumentStart { explicit: true, .. }
+        ));
+        assert_eq!(
+            parser.next().unwrap().unwrap().0.scalar().unwrap().0,
+            "third"
+        );
     }
 }

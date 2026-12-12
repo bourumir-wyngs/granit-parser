@@ -511,7 +511,8 @@ where
     ///
     /// # Errors
     /// An input failure while seeking the boundary is terminal. If comment lookahead
-    /// exceeds the buffer limit, iteration stops but this method can be retried.
+    /// exceeds the buffer limit, iteration stops. Retrying discards the inter-document
+    /// comments and keeps the next root document, including an implicit one.
     pub fn proceed_next_document(&mut self) -> Result<bool, ScanError> {
         if self.source_failed {
             return Ok(false);

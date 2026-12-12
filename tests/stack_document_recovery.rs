@@ -294,6 +294,32 @@ fn comment_limit_during_recovery_leaves_the_root_available_for_retry() {
     assert_healthy_document(stack);
 }
 
+#[cfg(feature = "comments")]
+#[test]
+fn retry_after_root_error_preserves_an_implicit_document() {
+    let count = granit_parser::Options::default().max_buffered_comment_events + 1;
+    let comments = "# between\n".repeat(count);
+    let source = format!("broken: *missing\n...\n{comments}healthy\n");
+    let mut stack: ParserStack<'_> = ParserStack::new();
+    stack.push_str_parser(Parser::new_from_str(&source), "root".into());
+    let error = stack.by_ref().find_map(Result::err).unwrap();
+    assert_eq!(error.kind(), &ErrorKind::UnknownAnchor);
+    let error = stack.proceed_next_document().unwrap_err();
+    assert_eq!(error.kind(), &ErrorKind::TooManyComments);
+
+    assert!(stack.proceed_next_document().unwrap());
+    assert!(matches!(
+        stack.next().unwrap().unwrap().0,
+        Event::DocumentStart {
+            explicit: false,
+            ..
+        }
+    ));
+    let (node, span) = stack.next().unwrap().unwrap();
+    assert_eq!(node.scalar().unwrap().0, "healthy");
+    assert_eq!(span.start.line(), count + 3);
+}
+
 #[test]
 fn source_failure_during_recovery_releases_the_root() {
     let failure = ErrorKind::Custom("cancelled".into());

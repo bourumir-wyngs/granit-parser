@@ -1052,9 +1052,12 @@ pub struct Parser<'input, T: BorrowedInput<'input>> {
     emit_anchor_events: bool,
     /// The anchor token waiting for its node, or ready to emit immediately after that node.
     pending_anchor: Option<PendingAnchor<'input>>,
-    /// Maximum number of comments retained while resolving an ambiguous collection entry.
+    /// Maximum number of comments retained during collection or document lookahead.
     #[cfg(feature = "comments")]
     max_buffered_comment_events: usize,
+    /// Document lookahead reached its comment limit after crossing the boundary.
+    #[cfg(feature = "comments")]
+    retry_document_lookahead: bool,
     /// Maximum number of simultaneously open block collections.
     block_nesting_limit: usize,
     /// Number of block collections currently open in the parser state machine.
@@ -1567,6 +1570,8 @@ impl<'input, T: BorrowedInput<'input>> Parser<'input, T> {
             pending_anchor: None,
             #[cfg(feature = "comments")]
             max_buffered_comment_events,
+            #[cfg(feature = "comments")]
+            retry_document_lookahead: false,
             block_nesting_limit,
             block_level: 0,
             states: Vec::new(),
@@ -1720,8 +1725,9 @@ impl<'input, T: BorrowedInput<'input>> Parser<'input, T> {
     /// Returns a source failure (including I/O, decoding, or cancellation errors supplied by the
     /// input). Source failures cannot be recovered and leave the parser exhausted.
     /// With comment emission enabled, also returns `ErrorKind::TooManyComments` if looking ahead
-    /// would exceed the comment-buffer limit; parsing then stays exhausted until recovery is
-    /// requested again.
+    /// would exceed the comment-buffer limit. Iteration stops until you retry this method.
+    /// The retry discards the inter-document comments and preserves the next document,
+    /// even when it starts without `---`.
     pub fn proceed_next_document(&mut self) -> Result<bool, ScanError> {
         // A consumed StreamEnd stays exhausted. An error still needs recovery below.
         if self.stream_end_emitted && !self.failed {
@@ -1754,6 +1760,15 @@ impl<'input, T: BorrowedInput<'input>> Parser<'input, T> {
     }
 
     fn skip_document(&mut self) -> Result<(), ScanError> {
+        #[cfg(feature = "comments")]
+        if self.retry_document_lookahead {
+            // We already crossed the boundary. Scanning for another marker would
+            // skip an implicit document following an explicit end marker.
+            self.failed = false;
+            self.stream_end_emitted = false;
+            return Ok(());
+        }
+
         loop {
             if !self.failed {
                 if self.at_document_end {
@@ -1800,8 +1815,12 @@ impl<'input, T: BorrowedInput<'input>> Parser<'input, T> {
         }
     }
 
-    /// Probe only the next document's prefix, retaining comments and any syntax error for readers.
+    /// Probe the next document's prefix. Retain syntax errors and buffer comments
+    /// unless retrying after a comment-buffer overflow.
     fn next_document_exists(&mut self) -> Result<bool, ScanError> {
+        #[cfg(feature = "comments")]
+        let discard_comments = core::mem::take(&mut self.retry_document_lookahead);
+
         if matches!(self.current, Some((Event::StreamEnd, _))) {
             return Ok(false);
         }
@@ -1837,9 +1856,12 @@ impl<'input, T: BorrowedInput<'input>> Parser<'input, T> {
                 QueuedTokenType::StreamEnd => return Ok(false),
                 QueuedTokenType::DocumentEnd => self.skip(),
                 #[cfg(feature = "comments")]
+                QueuedTokenType::Comment(_) if discard_comments => self.skip(),
+                #[cfg(feature = "comments")]
                 QueuedTokenType::Comment(_) => {
                     let mark = token.0.start;
                     if self.queued_events.len() >= self.max_buffered_comment_events {
+                        self.retry_document_lookahead = true;
                         return Err(ScanError::from_kind(mark, ErrorKind::TooManyComments));
                     }
                     let comment = self
