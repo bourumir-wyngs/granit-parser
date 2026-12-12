@@ -183,9 +183,9 @@ impl<'input> SpannedEventReceiver<'input> for CollectSpanned<'input> {
 
 /// Drive `load` to its first error or to the end of the stream and compare it with the iterator.
 ///
-/// `load` must deliver exactly the iterator's events and error. Afterwards the parser must be
-/// exhausted: `peek` and `next_event` return `None`, and a further `load` neither panics nor emits
-/// anything after an error. After a clean end it only repeats the terminal `StreamEnd`.
+/// `load` must deliver exactly the iterator's events and error. Without explicit recovery,
+/// `peek` and `next_event` then return `None`. A further `load` emits nothing after an error
+/// and repeats only `StreamEnd` after a clean end.
 fn check_load_matches_iterator<'input>(
     input: &'input str,
     options: Options,

@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Added `ParserStack::proceed_next_document()` to skip a root document or resume
+  after a parse error or failed `push_include()`. Recovery discards active includes
+  and preserves comments between root documents within the configured buffer
+  limit. Input failures remain terminal.
+- Fixed `proceed_next_document()` skipping an implicit document after `...` when
+  retrying after `TooManyComments` during lookahead. Both `Parser` and `ParserStack`
+  discard the overflowing comments on retry and resume at the next document.
+- After a root syntax error, iteration still stops, but the stack now retains the
+  root parser and its input for recovery. `depth()` stays at 1 and source queries
+  still identify the root. Drop the stack to release its resources immediately.
+
 ## 3.0.1 (breaking changes)
 
 **Block scalar parsing and packaging**

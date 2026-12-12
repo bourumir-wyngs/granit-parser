@@ -31,6 +31,7 @@ pub struct Sourced<T> {
 pub struct ReplayParser<'input> {
     events: alloc::vec::IntoIter<(Event<'input>, Span)>,
     anchor_offset: usize,
+    at_document_end: bool,
 }
 
 impl<'input> ReplayParser<'input> {
@@ -44,6 +45,7 @@ impl<'input> ReplayParser<'input> {
         Self {
             events: events.into_iter(),
             anchor_offset,
+            at_document_end: false,
         }
     }
 
@@ -63,6 +65,29 @@ impl<'input> ReplayParser<'input> {
             self.anchor_offset = self.anchor_offset.max(anchor_id.saturating_add(1));
         }
     }
+
+    fn proceed_next_document(&mut self) -> bool {
+        // Like a live parser, skip the first document even if no events have been read.
+        while !self.at_document_end {
+            match self.events.as_slice().first() {
+                None | Some((Event::StreamEnd, _)) => return false,
+                Some(_) => {
+                    self.next_event();
+                }
+            }
+        }
+
+        // Look past comments without consuming them. At EOF repeated calls must
+        // leave both the trailing comments and the stream end available.
+        let has_next = self
+            .events
+            .as_slice()
+            .iter()
+            .take_while(|(event, _)| !matches!(event, Event::StreamEnd))
+            .any(|(event, _)| matches!(event, Event::DocumentStart { .. }));
+        self.at_document_end = !has_next;
+        has_next
+    }
 }
 
 impl<'input> ParserTrait<'input> for ReplayParser<'input> {
@@ -72,6 +97,11 @@ impl<'input> ParserTrait<'input> for ReplayParser<'input> {
 
     fn next_event(&mut self) -> Option<ParseResult<'input>> {
         let event = self.events.next()?;
+        match event.0 {
+            Event::DocumentStart { .. } => self.at_document_end = false,
+            Event::DocumentEnd { .. } => self.at_document_end = true,
+            _ => {}
+        }
         self.advance_anchor_offset(&event.0);
         Some(Ok(event))
     }
@@ -160,6 +190,44 @@ where
     I: Iterator<Item = char>,
     T: BorrowedInput<'input>,
 {
+    fn has_source_error(&self) -> bool {
+        match self {
+            Self::String { parser, .. } => parser.has_source_error(),
+            Self::Iter { parser, .. } => parser.has_source_error(),
+            Self::Custom { parser, .. } => parser.has_source_error(),
+            Self::Replay { .. } => false,
+        }
+    }
+
+    #[cfg(feature = "comments")]
+    fn at_document_end(&self) -> bool {
+        match self {
+            Self::String { parser, .. } => parser.at_document_end(),
+            Self::Iter { parser, .. } => parser.at_document_end(),
+            Self::Custom { parser, .. } => parser.at_document_end(),
+            Self::Replay { parser, .. } => parser.at_document_end,
+        }
+    }
+
+    fn proceed_next_document(&mut self) -> Result<bool, ScanError> {
+        match self {
+            Self::String { parser, .. } => parser.proceed_next_document(),
+            Self::Iter { parser, .. } => parser.proceed_next_document(),
+            Self::Custom { parser, primed, .. } => {
+                match primed {
+                    Some((Event::StreamEnd, _)) => return Ok(false),
+                    #[cfg(feature = "comments")]
+                    Some((Event::Comment { .. }, _)) if parser.at_document_end() => {}
+                    _ => *primed = None,
+                }
+                parser
+                    .proceed_next_document()
+                    .inspect_err(|_| *primed = None)
+            }
+            Self::Replay { parser, .. } => Ok(parser.proceed_next_document()),
+        }
+    }
+
     fn name(&self) -> &str {
         match self {
             Self::String { name, .. }
@@ -342,12 +410,12 @@ where
 
 /// A parser implementation that uses a stack for include-style parsing.
 ///
-/// Note: `ParserStack` deliberately suppresses nested [`Event::StreamStart`] /
-/// [`Event::DocumentStart`] events when more than one parser is stacked, and the tests assert
-/// outputs where a nested parser starts directly with [`Event::MappingStart`] before the parent
-/// stream/document wrapper appears.
+/// On a syntax error, iteration stops and the stack retains the root parser and
+/// its input. Call [`Self::proceed_next_document`] to resume at the next root
+/// document. An input failure in any active parser ends the stream permanently.
 ///
-/// That is exactly what we want for `!include`-style subtree injection.
+/// The stack suppresses stream and document boundaries from included sources
+/// so their nodes appear directly in the parent document.
 ///
 /// Included parser events are replayed through the same event stream as parent events. With the
 /// `comments` Cargo feature, this includes comment events unless emission is disabled through
@@ -371,11 +439,16 @@ where
     T: BorrowedInput<'input>,
 {
     options: Options,
+    /// Remember terminal input failures even after popping the failed source.
+    source_failed: bool,
     parsers: Vec<AnyParser<'input, I, T>>,
     /// Stack depths and end spans of nested documents whose trailing comments are being read.
     #[cfg(feature = "comments")]
     pending_document_ends: Vec<(usize, Span)>,
     peeked: Option<ParseResult<'input>>,
+    /// Whether the last peek buffered a root comment. A child may be pushed afterwards.
+    #[cfg(feature = "comments")]
+    peeked_root_comment: bool,
     /// Source of the buffered or most recently emitted result, including popped sources.
     emitted_source_id: Option<SourceId>,
     stream_end_emitted: bool,
@@ -408,14 +481,59 @@ where
     pub fn with_options(options: Options) -> Self {
         Self {
             options,
+            source_failed: false,
             parsers: Vec::new(),
             #[cfg(feature = "comments")]
             pending_document_ends: Vec::new(),
             peeked: None,
+            #[cfg(feature = "comments")]
+            peeked_root_comment: false,
             emitted_source_id: None,
             stream_end_emitted: false,
             include_resolver: None,
         }
+    }
+
+    /// Abandon the current root document and its included sources.
+    ///
+    /// Call this after an error from iteration, [`ParserTrait::peek`], [`ParserTrait::load`]
+    /// or [`Self::push_include`], or to skip the remainder of a healthy document.
+    /// As with [`Parser::proceed_next_document`], calling it before parsing skips the
+    /// first document. Immediately after [`Event::DocumentEnd`] it leaves the next
+    /// document ready to read. Callers must discard their own partial nodes.
+    ///
+    /// Returns `true` if another root document remains, even if empty or malformed.
+    /// Read its events normally, starting with any comments before [`Event::DocumentStart`].
+    /// At EOF it returns `false` and leaves any trailing comments and unread
+    /// [`Event::StreamEnd`] available. It also returns `false` without advancing if
+    /// no root is active or an input failure ended parsing.
+    /// Subsequent events retain the root source ID, original spans and anchor numbering.
+    ///
+    /// # Errors
+    /// An input failure while seeking the boundary is terminal. If comment lookahead
+    /// exceeds the buffer limit, iteration stops. Retrying discards the inter-document
+    /// comments and keeps the next root document, including an implicit one.
+    pub fn proceed_next_document(&mut self) -> Result<bool, ScanError> {
+        if self.source_failed {
+            return Ok(false);
+        }
+        while self.parsers.len() > 1 {
+            self.pop_parser_and_propagate_anchor_offset();
+        }
+        let Some(root) = self.parsers.last_mut() else {
+            return Ok(false);
+        };
+        #[cfg(feature = "comments")]
+        let keep_comment = self.peeked_root_comment && root.at_document_end();
+        #[cfg(not(feature = "comments"))]
+        let keep_comment = false;
+
+        let result = root.proceed_next_document();
+        if !keep_comment || result.is_err() {
+            self.peeked = None;
+        }
+        self.stream_end_emitted = result.is_err();
+        result.map_err(|error| self.handle_parse_error(error))
     }
 
     /// Set the resolver used by [`Self::push_include`].
@@ -442,6 +560,10 @@ where
     }
 
     /// Resolve an include by name and push the resulting parser onto the stack.
+    ///
+    /// Resolution and validation happen before the push. On failure, this method
+    /// returns the error directly and leaves the active parsers in place. Call
+    /// [`Self::proceed_next_document`] to abandon the containing root document.
     ///
     /// With the `comments` Cargo feature, comment events from the included content follow the
     /// setting passed to [`Self::with_options`]. Anchor metadata events likewise follow
@@ -764,8 +886,8 @@ where
     /// This shares iteration and lookahead state with [`ParserTrait::peek`] and
     /// [`Iterator::next`]. A result buffered by `peek` retains its original key even if another
     /// parser is subsequently pushed. Pushing after a peeked stream end replaces that end with
-    /// the new source. An error retains the failing key after that source is popped. Sources
-    /// pushed through the ordinary methods have no key.
+    /// the new source. An error carries the failing source's key even if the stack
+    /// has already popped that source. Sources pushed without a key have `source_id: None`.
     pub fn next_sourced(&mut self) -> Option<Sourced<ParseResult<'input>>> {
         let value = self.next_event()?;
         Some(Sourced {
@@ -780,6 +902,15 @@ where
         } else {
             error
         }
+    }
+
+    fn handle_parse_error(&mut self, error: ScanError) -> ScanError {
+        let error = self.contextualize_error(error);
+        self.source_failed |= self.parsers.last().is_some_and(AnyParser::has_source_error);
+        if self.source_failed || self.parsers.len() > 1 {
+            self.pop_parser_and_propagate_anchor_offset();
+        }
+        error
     }
 
     fn propagate_anchor_offset_from_popped(&mut self, popped: &AnyParser<'input, I, T>) {
@@ -828,12 +959,10 @@ where
                     && matches!(&res, Some(Ok((event, _)))
                         if !matches!(event, Event::Comment { .. } | Event::StreamEnd))
                 {
-                    let error = self.contextualize_error(ScanError::from_kind(
+                    return Err(self.handle_parse_error(ScanError::from_kind(
                         span.start,
                         ErrorKind::MultipleDocumentsUnsupported,
-                    ));
-                    self.pop_parser_and_propagate_anchor_offset();
-                    return Err(error);
+                    )));
                 }
             }
 
@@ -856,9 +985,7 @@ where
                     self.pop_parser_and_propagate_anchor_offset();
                 }
                 Some(Err(e)) => {
-                    let e = self.contextualize_error(e);
-                    self.pop_parser_and_propagate_anchor_offset();
-                    return e.into_result();
+                    return self.handle_parse_error(e).into_result();
                 }
                 Some(Ok((event @ Event::DocumentEnd { .. }, span))) => {
                     if self.parsers.len() == 1 {
@@ -881,17 +1008,13 @@ where
                                 self.pop_parser_and_propagate_anchor_offset();
                             }
                             Some(Err(error)) => {
-                                let error = self.contextualize_error(error);
-                                self.pop_parser_and_propagate_anchor_offset();
-                                return Err(error);
+                                return Err(self.handle_parse_error(error));
                             }
                             Some(Ok(_)) => {
-                                let error = self.contextualize_error(ScanError::from_kind(
+                                return Err(self.handle_parse_error(ScanError::from_kind(
                                     span.start,
                                     ErrorKind::MultipleDocumentsUnsupported,
-                                ));
-                                self.pop_parser_and_propagate_anchor_offset();
-                                return Err(error);
+                                )));
                             }
                         }
                     }
@@ -934,6 +1057,11 @@ where
         }
         if self.peeked.is_none() {
             self.peeked = Some(self.next_event_impl());
+            #[cfg(feature = "comments")]
+            {
+                self.peeked_root_comment = self.parsers.len() == 1
+                    && matches!(self.peeked, Some(Ok((Event::Comment { .. }, _))));
+            }
         }
         Some(self.peeked.as_ref()?.as_ref().map_err(Clone::clone))
     }

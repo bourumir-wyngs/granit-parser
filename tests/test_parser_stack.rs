@@ -1326,7 +1326,7 @@ fn parser_stack_error_survives_peek_until_next_event() {
 }
 
 #[test]
-fn parser_stack_next_event_error_is_terminal() {
+fn parser_stack_next_event_error_stops_iteration_until_recovery() {
     let mut stack: MyStack = ParserStack::new();
     stack.push_str_parser(Parser::new_from_str("a: [1, 2"), "bad".to_string());
 
