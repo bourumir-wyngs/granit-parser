@@ -22,7 +22,7 @@ fn assert_healthy_document<'input>(mut events: impl Iterator<Item = ParseResult<
 
 #[test]
 fn explicit_recovery_keeps_consecutive_root_errors_and_source_positions() {
-    let mut stack: ParserStack<'_> = ParserStack::new().with_document_recovery();
+    let mut stack: ParserStack<'_> = ParserStack::new();
     stack.push_str_parser_with_source_id(
         Parser::new_from_str("ok\n---\nbad: [\n---\nalso_bad: [\n---\nhealthy\n"),
         "root".into(),
@@ -46,7 +46,7 @@ fn explicit_recovery_keeps_consecutive_root_errors_and_source_positions() {
 
 #[test]
 fn recovering_a_nested_source_abandons_the_whole_root_document() {
-    let mut stack: ParserStack<'_> = ParserStack::new().with_document_recovery();
+    let mut stack: ParserStack<'_> = ParserStack::new();
     stack.push_str_parser_with_source_id(
         Parser::new_from_str("value: child\n---\nhealthy\n"),
         "root".into(),
@@ -93,8 +93,7 @@ fn source_failures_prevent_document_recovery_even_for_custom_error_kinds() {
         .map(Ok)
         .chain(std::iter::once(Err(ErrorKind::Custom("cancelled".into()))));
     let parser = Parser::new_from_fallible_iter(input);
-    let mut stack: ParserStack<'_, std::iter::Empty<char>, _> =
-        ParserStack::new().with_document_recovery();
+    let mut stack: ParserStack<'_, std::iter::Empty<char>, _> = ParserStack::new();
     stack.push_str_parser_with_source_id(
         Parser::new_from_str("parent\n---\nnext"),
         "root".into(),
@@ -103,13 +102,15 @@ fn source_failures_prevent_document_recovery_even_for_custom_error_kinds() {
     stack.push_custom_parser_with_source_id(parser, "child".into(), SourceId(2));
     let error = stack.by_ref().find_map(Result::err).unwrap();
     assert!(matches!(error.kind(), ErrorKind::Custom(_)));
+    assert_eq!(stack.depth(), 1);
+    assert_eq!(stack.current_source_id(), Some(SourceId(1)));
     assert!(!stack.proceed_next_document().unwrap());
     assert!(stack.next().is_none());
 }
 
 #[test]
 fn eager_include_failure_can_abandon_the_rest_of_the_root_document() {
-    let mut stack: ParserStack<'_> = ParserStack::new().with_document_recovery();
+    let mut stack: ParserStack<'_> = ParserStack::new();
     stack.set_resolver(|_| Ok("broken: [\n".to_owned()));
     stack.push_str_parser(
         Parser::new_from_str("a: inc\nb: tail\n---\nhealthy\n"),
@@ -127,7 +128,7 @@ fn eager_include_failure_can_abandon_the_rest_of_the_root_document() {
 
 #[test]
 fn skipping_a_healthy_iterator_root_discards_lookahead_and_active_children() {
-    let mut stack: ParserStack<'_, _> = ParserStack::new().with_document_recovery();
+    let mut stack: ParserStack<'_, _> = ParserStack::new();
     let parser = Parser::new_from_iter("[first, tail]\n---\nhealthy\n".chars());
     stack.push_iter_parser(parser, "root".into());
     let (first, _) = stack.nth(3).unwrap().unwrap();
@@ -142,7 +143,7 @@ fn skipping_a_healthy_iterator_root_discards_lookahead_and_active_children() {
 
 #[test]
 fn recovery_discards_a_peeked_error_on_a_custom_root() {
-    let mut stack: ParserStack<'_> = ParserStack::new().with_document_recovery();
+    let mut stack: ParserStack<'_> = ParserStack::new();
     let parser = Parser::new_from_str("bad: *missing\n---\nhealthy\n");
     stack.push_custom_parser(parser, "root".into());
     while stack.peek().unwrap().is_ok() {
@@ -156,7 +157,7 @@ fn recovery_discards_a_peeked_error_on_a_custom_root() {
 
 #[test]
 fn primed_root_event_is_discarded_when_recovering_before_the_first_read() {
-    let mut stack: ParserStack<'_> = ParserStack::new().with_document_recovery();
+    let mut stack: ParserStack<'_> = ParserStack::new();
     let mut parser = Parser::new_from_str("first\n---\nhealthy\n");
     let current = parser.next().unwrap().unwrap();
     stack.push_custom_parser_with_current(parser, "root".into(), current);
@@ -171,7 +172,7 @@ fn primed_comment_or_stream_end_after_a_document_keeps_its_span() {
         #[cfg(feature = "comments")]
         ("first\n...\n# between\n---\nhealthy\n", true),
     ] {
-        let mut stack: ParserStack<'_> = ParserStack::new().with_document_recovery();
+        let mut stack: ParserStack<'_> = ParserStack::new();
         let mut parser = Parser::new_from_str(source);
         while !matches!(parser.next().unwrap().unwrap().0, Event::DocumentEnd { .. }) {}
         let current = parser.next().unwrap().unwrap();
@@ -187,7 +188,7 @@ fn primed_comment_or_stream_end_after_a_document_keeps_its_span() {
 }
 
 fn root_stack(source: &'static str, replay: bool) -> ParserStack<'static> {
-    let mut stack = ParserStack::new().with_document_recovery();
+    let mut stack = ParserStack::new();
     let mut parser = Parser::new_from_str(source);
     if replay {
         let events = parser.by_ref().collect::<Result<Vec<_>, _>>().unwrap();
@@ -281,7 +282,7 @@ fn comment_limit_during_recovery_leaves_the_root_available_for_retry() {
         "broken: *missing\n...\n# one\n# two\n---\nhealthy\n",
         granit_parser::options! { max_buffered_comment_events: 1 },
     );
-    let mut stack: ParserStack<'_> = ParserStack::new().with_document_recovery();
+    let mut stack: ParserStack<'_> = ParserStack::new();
     stack.push_str_parser(parser, "root".into());
     let error = stack.by_ref().find_map(Result::err).unwrap();
     assert_eq!(error.kind(), &ErrorKind::UnknownAnchor);
@@ -300,8 +301,7 @@ fn source_failure_during_recovery_releases_the_root() {
         .chars()
         .map(Ok)
         .chain(std::iter::once(Err(failure.clone())));
-    let mut stack: ParserStack<'_, std::iter::Empty<char>, _> =
-        ParserStack::new().with_document_recovery();
+    let mut stack: ParserStack<'_, std::iter::Empty<char>, _> = ParserStack::new();
     stack.push_custom_parser(Parser::new_from_fallible_iter(input), "root".into());
     let error = stack.by_ref().find_map(Result::err).unwrap();
     assert_eq!(error.kind(), &ErrorKind::UnknownAnchor);
@@ -313,7 +313,7 @@ fn source_failure_during_recovery_releases_the_root() {
 
 #[test]
 fn recovery_in_the_last_document_leaves_one_stream_end() {
-    let mut stack: ParserStack<'_> = ParserStack::new().with_document_recovery();
+    let mut stack: ParserStack<'_> = ParserStack::new();
     let parser = Parser::new_from_str("bad: [");
     stack.push_str_parser_with_source_id(parser, "root".into(), SourceId(1));
     assert!(stack.by_ref().find_map(Result::err).is_some());
@@ -330,13 +330,23 @@ fn recovery_in_the_last_document_leaves_one_stream_end() {
 }
 
 #[test]
-fn recovery_is_disabled_by_default() {
-    let mut stack: ParserStack<'_> = ParserStack::new();
-    let parser = Parser::new_from_str("bad: [\n---\nhealthy\n");
-    stack.push_str_parser(parser, "root".into());
-    assert!(!stack.proceed_next_document().unwrap());
-    assert!(stack.by_ref().find_map(Result::err).is_some());
-    assert_eq!(stack.depth(), 0);
-    assert!(!stack.proceed_next_document().unwrap());
-    assert!(stack.next().is_none());
+fn every_constructor_retains_the_root_until_explicit_recovery() {
+    let stacks: [ParserStack<'_>; 3] = [
+        ParserStack::new(),
+        ParserStack::default(),
+        ParserStack::with_options(granit_parser::Options::default()),
+    ];
+    for mut stack in stacks {
+        let parser = Parser::new_from_str("bad: [\n---\nhealthy\n");
+        stack.push_str_parser_with_source_id(parser, "root".into(), SourceId(1));
+        let err = stack.by_ref().find_map(Result::err).unwrap();
+        assert_eq!(err.kind(), &ErrorKind::UnclosedFlowCollection { open: '[' });
+        assert!(stack.next().is_none());
+        assert!(stack.peek().is_none());
+        assert_eq!(stack.depth(), 1);
+        assert_eq!(stack.current_source_id(), Some(SourceId(1)));
+        assert!(stack.proceed_next_document().unwrap());
+        assert_healthy_document(&mut stack);
+        assert_eq!(stack.depth(), 0);
+    }
 }

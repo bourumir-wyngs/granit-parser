@@ -2,10 +2,13 @@
 
 ## Unreleased
 
-- Added `ParserStack::with_document_recovery()` and `proceed_next_document()`
-  to skip a root document or resume after a parse error or failed `push_include()`.
-  Recovery discards active includes and preserves comments between root documents.
-  Callers can retry after a comment-buffer limit error. Input failures remain terminal.
+- Added `ParserStack::proceed_next_document()` to skip a root document or resume
+  after a parse error or failed `push_include()`. Recovery discards active includes
+  and preserves comments between root documents. Callers can retry after a
+  comment-buffer limit error. Input failures remain terminal.
+- After a root syntax error, iteration still stops, but the stack now retains the
+  root parser and its input for recovery. `depth()` stays at 1 and source queries
+  still identify the root. Drop the stack to release its resources immediately.
 
 ## 3.0.1 (breaking changes)
 

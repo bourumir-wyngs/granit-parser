@@ -666,13 +666,13 @@ To continue past an unresolved alias, see [`Event::UnresolvedAlias`](https://doc
 To abandon a document after a syntax error or skip the rest of a healthy document, call
 [`Parser::proceed_next_document`](https://docs.rs/granit-parser/latest/granit_parser/struct.Parser.html#method.proceed_next_document).
 
-For streams with includes, construct the stack with `ParserStack::new().with_document_recovery()`.
-Call `stack.proceed_next_document()` after an iteration error, a failed `push_include()`, or
-whenever you want to skip the current root document. This discards all active includes.
-Discard any partial nodes in your consumer too. Without this opt-in, the stack keeps its
-usual behavior and `proceed_next_document()` returns `Ok(false)` without advancing.
+Every `ParserStack` supports recovery. After a syntax error, iteration stops and the stack
+retains the root parser and its input. Call `stack.proceed_next_document()` to resume at
+the next root document. You can also call it after a failed `push_include()` or to skip
+the rest of a healthy document. This discards all active includes. Discard any partial
+nodes in your consumer too.
 
-On an enabled stack, `Ok(true)` means another root document is ready. At EOF, `Ok(false)`
+`Ok(true)` means another root document is ready. At EOF, `Ok(false)`
 leaves any trailing comments and the unread `StreamEnd` available. If lookahead returns
 `ErrorKind::TooManyComments`, you can retry `proceed_next_document()`. Input failures
 such as I/O and decoding errors remain terminal.

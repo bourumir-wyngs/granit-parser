@@ -408,15 +408,11 @@ where
 {
 }
 
-/// A terminal input failure blocks recovery even after its source has been popped.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum DocumentRecovery {
-    Disabled,
-    Enabled,
-    Terminal,
-}
-
 /// A parser implementation that uses a stack for include-style parsing.
+///
+/// Iteration stops at the first error. After a syntax error, the stack retains
+/// the root parser and its input so the caller can resume at the next root
+/// document with [`Self::proceed_next_document`]. Input failures remain terminal.
 ///
 /// Note: `ParserStack` deliberately suppresses nested [`Event::StreamStart`] /
 /// [`Event::DocumentStart`] events when more than one parser is stacked, and the tests assert
@@ -447,7 +443,8 @@ where
     T: BorrowedInput<'input>,
 {
     options: Options,
-    recovery: DocumentRecovery,
+    /// A terminal input failure prevents recovery even after the failed child is popped.
+    source_failed: bool,
     parsers: Vec<AnyParser<'input, I, T>>,
     /// Stack depths and end spans of nested documents whose trailing comments are being read.
     #[cfg(feature = "comments")]
@@ -488,7 +485,7 @@ where
     pub fn with_options(options: Options) -> Self {
         Self {
             options,
-            recovery: DocumentRecovery::Disabled,
+            source_failed: false,
             parsers: Vec::new(),
             #[cfg(feature = "comments")]
             pending_document_ends: Vec::new(),
@@ -501,23 +498,10 @@ where
         }
     }
 
-    /// Enable [`Self::proceed_next_document`] for skipping documents and recovering
-    /// from syntax errors in the root or an included source.
-    ///
-    /// Iteration still yields the original error and stops until recovery is requested.
-    /// An input adapter failure remains terminal and releases its failing parser immediately.
-    #[must_use]
-    pub fn with_document_recovery(mut self) -> Self {
-        if self.recovery == DocumentRecovery::Disabled {
-            self.recovery = DocumentRecovery::Enabled;
-        }
-        self
-    }
-
     /// Abandon the current root document and its included sources.
     ///
-    /// Enable this with [`Self::with_document_recovery`] before parsing. Call it after
-    /// a parse error, after [`Self::push_include`] fails, or to skip a healthy document.
+    /// Call this after a parse error, after [`Self::push_include`] fails, or to
+    /// skip the remainder of a healthy document.
     /// As with [`Parser::proceed_next_document`], calling it before parsing skips the
     /// first document. Immediately after [`Event::DocumentEnd`] it leaves the next
     /// document ready to read. Callers must discard their own partial nodes.
@@ -525,14 +509,14 @@ where
     /// Returns `true` if another root document remains, even if empty or malformed.
     /// At EOF it returns `false` and leaves any trailing comments and unread
     /// [`Event::StreamEnd`] available. It also returns `false` without advancing if
-    /// recovery is disabled, no root is active, or an input failure ended parsing.
+    /// no root is active or an input failure ended parsing.
     /// Subsequent events retain the root source ID, original spans and anchor numbering.
     ///
     /// # Errors
     /// An input failure while seeking the boundary is terminal. If comment lookahead
     /// exceeds the buffer limit, iteration stops but this method can be retried.
     pub fn proceed_next_document(&mut self) -> Result<bool, ScanError> {
-        if self.recovery != DocumentRecovery::Enabled {
+        if self.source_failed {
             return Ok(false);
         }
         while self.parsers.len() > 1 {
@@ -920,14 +904,10 @@ where
 
     fn abandon_failed_source(&mut self, error: ScanError) -> ScanError {
         let error = self.contextualize_error(error);
-        if self.recovery == DocumentRecovery::Enabled {
-            if self.parsers.last().is_some_and(AnyParser::has_source_error) {
-                self.recovery = DocumentRecovery::Terminal;
-            } else if self.parsers.len() == 1 {
-                return error;
-            }
+        self.source_failed |= self.parsers.last().is_some_and(AnyParser::has_source_error);
+        if self.source_failed || self.parsers.len() > 1 {
+            self.pop_parser_and_propagate_anchor_offset();
         }
-        self.pop_parser_and_propagate_anchor_offset();
         error
     }
 
