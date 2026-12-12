@@ -410,16 +410,12 @@ where
 
 /// A parser implementation that uses a stack for include-style parsing.
 ///
-/// Iteration stops at the first error. After a syntax error, the stack retains
-/// the root parser and its input so the caller can resume at the next root
-/// document with [`Self::proceed_next_document`]. Input failures remain terminal.
+/// On a syntax error, iteration stops and the stack retains the root parser and
+/// its input. Call [`Self::proceed_next_document`] to resume at the next root
+/// document. An input failure in any active parser ends the stream permanently.
 ///
-/// Note: `ParserStack` deliberately suppresses nested [`Event::StreamStart`] /
-/// [`Event::DocumentStart`] events when more than one parser is stacked, and the tests assert
-/// outputs where a nested parser starts directly with [`Event::MappingStart`] before the parent
-/// stream/document wrapper appears.
-///
-/// That is exactly what we want for `!include`-style subtree injection.
+/// The stack suppresses stream and document boundaries from included sources
+/// so their nodes appear directly in the parent document.
 ///
 /// Included parser events are replayed through the same event stream as parent events. With the
 /// `comments` Cargo feature, this includes comment events unless emission is disabled through
@@ -443,14 +439,14 @@ where
     T: BorrowedInput<'input>,
 {
     options: Options,
-    /// A terminal input failure prevents recovery even after the failed child is popped.
+    /// Remember terminal input failures even after popping the failed source.
     source_failed: bool,
     parsers: Vec<AnyParser<'input, I, T>>,
     /// Stack depths and end spans of nested documents whose trailing comments are being read.
     #[cfg(feature = "comments")]
     pending_document_ends: Vec<(usize, Span)>,
     peeked: Option<ParseResult<'input>>,
-    /// A child may be pushed after peeking, so record comment provenance at peek time.
+    /// Whether the last peek buffered a root comment. A child may be pushed afterwards.
     #[cfg(feature = "comments")]
     peeked_root_comment: bool,
     /// Source of the buffered or most recently emitted result, including popped sources.
@@ -500,13 +496,14 @@ where
 
     /// Abandon the current root document and its included sources.
     ///
-    /// Call this after a parse error, after [`Self::push_include`] fails, or to
-    /// skip the remainder of a healthy document.
+    /// Call this after an error from iteration, [`ParserTrait::peek`], [`ParserTrait::load`]
+    /// or [`Self::push_include`], or to skip the remainder of a healthy document.
     /// As with [`Parser::proceed_next_document`], calling it before parsing skips the
     /// first document. Immediately after [`Event::DocumentEnd`] it leaves the next
     /// document ready to read. Callers must discard their own partial nodes.
     ///
     /// Returns `true` if another root document remains, even if empty or malformed.
+    /// Read its events normally, starting with any comments before [`Event::DocumentStart`].
     /// At EOF it returns `false` and leaves any trailing comments and unread
     /// [`Event::StreamEnd`] available. It also returns `false` without advancing if
     /// no root is active or an input failure ended parsing.
@@ -535,7 +532,7 @@ where
             self.peeked = None;
         }
         self.stream_end_emitted = result.is_err();
-        result.map_err(|error| self.abandon_failed_source(error))
+        result.map_err(|error| self.handle_parse_error(error))
     }
 
     /// Set the resolver used by [`Self::push_include`].
@@ -562,6 +559,10 @@ where
     }
 
     /// Resolve an include by name and push the resulting parser onto the stack.
+    ///
+    /// Resolution and validation happen before the push. On failure, this method
+    /// returns the error directly and leaves the active parsers in place. Call
+    /// [`Self::proceed_next_document`] to abandon the containing root document.
     ///
     /// With the `comments` Cargo feature, comment events from the included content follow the
     /// setting passed to [`Self::with_options`]. Anchor metadata events likewise follow
@@ -884,8 +885,8 @@ where
     /// This shares iteration and lookahead state with [`ParserTrait::peek`] and
     /// [`Iterator::next`]. A result buffered by `peek` retains its original key even if another
     /// parser is subsequently pushed. Pushing after a peeked stream end replaces that end with
-    /// the new source. An error retains the failing key after that source is popped. Sources
-    /// pushed through the ordinary methods have no key.
+    /// the new source. An error carries the failing source's key even if the stack
+    /// has already popped that source. Sources pushed without a key have `source_id: None`.
     pub fn next_sourced(&mut self) -> Option<Sourced<ParseResult<'input>>> {
         let value = self.next_event()?;
         Some(Sourced {
@@ -902,7 +903,7 @@ where
         }
     }
 
-    fn abandon_failed_source(&mut self, error: ScanError) -> ScanError {
+    fn handle_parse_error(&mut self, error: ScanError) -> ScanError {
         let error = self.contextualize_error(error);
         self.source_failed |= self.parsers.last().is_some_and(AnyParser::has_source_error);
         if self.source_failed || self.parsers.len() > 1 {
@@ -957,7 +958,7 @@ where
                     && matches!(&res, Some(Ok((event, _)))
                         if !matches!(event, Event::Comment { .. } | Event::StreamEnd))
                 {
-                    return Err(self.abandon_failed_source(ScanError::from_kind(
+                    return Err(self.handle_parse_error(ScanError::from_kind(
                         span.start,
                         ErrorKind::MultipleDocumentsUnsupported,
                     )));
@@ -983,7 +984,7 @@ where
                     self.pop_parser_and_propagate_anchor_offset();
                 }
                 Some(Err(e)) => {
-                    return self.abandon_failed_source(e).into_result();
+                    return self.handle_parse_error(e).into_result();
                 }
                 Some(Ok((event @ Event::DocumentEnd { .. }, span))) => {
                     if self.parsers.len() == 1 {
@@ -1006,10 +1007,10 @@ where
                                 self.pop_parser_and_propagate_anchor_offset();
                             }
                             Some(Err(error)) => {
-                                return Err(self.abandon_failed_source(error));
+                                return Err(self.handle_parse_error(error));
                             }
                             Some(Ok(_)) => {
-                                return Err(self.abandon_failed_source(ScanError::from_kind(
+                                return Err(self.handle_parse_error(ScanError::from_kind(
                                     span.start,
                                     ErrorKind::MultipleDocumentsUnsupported,
                                 )));

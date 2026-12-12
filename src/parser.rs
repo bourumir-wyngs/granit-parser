@@ -1046,7 +1046,7 @@ struct PendingAnchor<'input> {
 pub struct Parser<'input, T: BorrowedInput<'input>> {
     /// The underlying scanner from which we pull tokens.
     scanner: Scanner<'input, T>,
-    /// Whether unknown anchors produce unresolved alias nodes instead of terminal errors.
+    /// Whether to emit unresolved alias nodes for unknown anchors.
     emit_unresolved_aliases: bool,
     /// Whether anchor definition metadata is emitted after the associated node event.
     emit_anchor_events: bool,
@@ -1131,12 +1131,9 @@ pub struct Parser<'input, T: BorrowedInput<'input>> {
     ///
     /// Key is the handle, and value is the prefix.
     tags: BTreeMap<Cow<'input, str>, Cow<'input, str>>,
-    /// Whether we have emitted a terminal iterator result.
-    ///
-    /// Terminal means either [`Event::StreamEnd`] or a [`ScanError`]. Emitted means that it has
-    /// been returned from [`Self::next_event`] or [`Self::next`]. If the terminal result is stored
-    /// in [`Self::current`], [`Self::current_error`], or internal comment buffers, this is set to
-    /// `false`.
+    /// Whether a consumed stream end or a reported error has stopped iteration.
+    /// Peeking alone leaves the result available. Explicit recovery can resume
+    /// iteration after a syntax error.
     stream_end_emitted: bool,
     /// Whether parsing stopped on an error, including an error observed only through `peek`.
     failed: bool,
@@ -1396,9 +1393,10 @@ pub trait ParserTrait<'input> {
     /// caller should directly control when the next event is read, use [`ParserTrait::next_event`]
     /// or [`Parser`]'s [`core::iter::Iterator`] implementation.
     ///
-    /// After a scan error, the parser is exhausted: [`ParserTrait::peek`] and
-    /// [`ParserTrait::next_event`] return [`None`], and further calls to `load` or
-    /// [`ParserTrait::try_load`] return `Ok(())` without emitting events.
+    /// After a scan error, [`Self::peek`] and [`Self::next_event`] return [`None`].
+    /// Further calls to either load method return `Ok(())` without emitting events.
+    /// To resume after a syntax error, call [`Parser::proceed_next_document`] or
+    /// [`crate::ParserStack::proceed_next_document`] on the concrete parser.
     ///
     /// # Errors
     /// Returns `ScanError` when scanning or parsing the stream fails.
@@ -1416,9 +1414,8 @@ pub trait ParserTrait<'input> {
     /// If the receiver returns an error, the parser is left positioned immediately after the event
     /// that caused the receiver error. Callers should treat the parser as partially consumed.
     ///
-    /// After a scan error, the parser is exhausted: [`ParserTrait::peek`] and
-    /// [`ParserTrait::next_event`] return [`None`], and further calls to `try_load` or
-    /// [`ParserTrait::load`] return `Ok(())` without emitting events.
+    /// Scan errors stop iteration as described in [`Self::load`]. Recovering at
+    /// the next document requires an explicit call on the concrete parser.
     ///
     /// # Errors
     /// Returns [`TryLoadError::Scan`] when scanning or parsing the stream fails. Returns
@@ -1524,7 +1521,8 @@ impl<'input, T: BorrowedInput<'input>> Parser<'input, T> {
         self.scanner.has_source_error()
     }
 
-    /// Whether a comment read by the stack is between documents.
+    /// Whether the parser is still at the previous document's end, including
+    /// while it emits comments before the next document.
     #[cfg(feature = "comments")]
     pub(crate) fn at_document_end(&self) -> bool {
         self.at_document_end
@@ -1642,10 +1640,11 @@ impl<'input, T: BorrowedInput<'input>> Parser<'input, T> {
 
     /// Try to load the next event and return it without consuming it from `self`.
     ///
-    /// Any subsequent call to [`Parser::peek`] will return the same value, until a call to
-    /// [`Iterator::next`], [`Parser::load`], or [`Self::proceed_next_document`].
-    /// If the buffered value is a [`ScanError`], [`Parser::next_event`] returns that error once
-    /// and then the parser is exhausted.
+    /// Repeated calls return the same result until it is consumed or the caller
+    /// advances to the next document with [`Self::proceed_next_document`].
+    /// If the buffered value is a [`ScanError`], [`Parser::next_event`] returns that error
+    /// once and stops iteration. [`Self::proceed_next_document`] can also discard a
+    /// peeked syntax error before it is consumed.
     ///
     /// # Errors
     /// Returns `ScanError` when loading the next event fails.
@@ -1724,7 +1723,7 @@ impl<'input, T: BorrowedInput<'input>> Parser<'input, T> {
     /// would exceed the comment-buffer limit; parsing then stays exhausted until recovery is
     /// requested again.
     pub fn proceed_next_document(&mut self) -> Result<bool, ScanError> {
-        // A consumed StreamEnd stays exhausted. A terminal error still needs recovery below.
+        // A consumed StreamEnd stays exhausted. An error still needs recovery below.
         if self.stream_end_emitted && !self.failed {
             return Ok(false);
         }
@@ -1966,11 +1965,11 @@ impl<'input, T: BorrowedInput<'input>> Parser<'input, T> {
         Ok(self.remember_non_comment_event_end(event))
     }
 
-    /// Load the next event for [`ParserTrait::try_load`], exhausting the parser on a scan error.
+    /// Load the next event for [`ParserTrait::try_load`], stopping iteration on a scan error.
     ///
-    /// A scan error can interrupt a state transition, so the state machine must never run again
-    /// afterwards. [`ParserTrait::next_event`] latches this itself; `try_load` bypasses it to
-    /// avoid the `Option` wrapper and needs the same latch.
+    /// A scan error can interrupt a state transition. Only document recovery can
+    /// safely reset that state. This path bypasses [`ParserTrait::next_event`],
+    /// so it must record the error too.
     fn next_event_for_load<'a>(&mut self) -> ParseResult<'a>
     where
         'input: 'a,
@@ -2306,9 +2305,9 @@ impl<'input, T: BorrowedInput<'input>> Parser<'input, T> {
     /// Note that any [`EventReceiver`] is also a [`SpannedEventReceiver`], so implementing the
     /// former is enough to call this function.
     ///
-    /// After a scan error, the parser is exhausted: [`Parser::peek`] and [`Parser::next_event`]
-    /// return [`None`], and further calls to `load` or [`Parser::try_load`] return `Ok(())`
-    /// without emitting events.
+    /// After a scan error, [`Self::peek`] and [`Self::next_event`] return [`None`].
+    /// Further calls to either load method return `Ok(())` without emitting events.
+    /// Call [`Self::proceed_next_document`] to resume after a syntax error.
     ///
     /// # Example
     /// ```
@@ -2358,9 +2357,8 @@ impl<'input, T: BorrowedInput<'input>> Parser<'input, T> {
     /// If the receiver returns an error, the parser is left positioned immediately after the event
     /// that caused the receiver error. Callers should treat the parser as partially consumed.
     ///
-    /// After a scan error, the parser is exhausted: [`Parser::peek`] and [`Parser::next_event`]
-    /// return [`None`], and further calls to `try_load` or [`Parser::load`] return `Ok(())`
-    /// without emitting events.
+    /// Scan errors stop iteration as described in [`Self::load`]. Call
+    /// [`Self::proceed_next_document`] to resume after a syntax error.
     ///
     /// # Example
     /// ```
@@ -3685,9 +3683,8 @@ impl<'input, T: BorrowedInput<'input>> ParserTrait<'input> for Parser<'input, T>
             return Ok(());
         }
         if self.stream_end_emitted && self.current_error.is_none() {
-            // Only a scan error reaches this point with the latch set: a clean end of stream was
-            // handled above. The error may have interrupted a state transition, so the state
-            // machine must not run again. Mirror the fused iterator, which returns `None` here.
+            // The clean end was handled above. Leave the interrupted state alone
+            // until the caller explicitly requests document recovery.
             return Ok(());
         }
 
@@ -4337,7 +4334,7 @@ a5: *x
 
     #[cfg(feature = "error_messages")]
     #[test]
-    fn test_peeked_node_property_error_is_stable_and_terminal() {
+    fn test_peeked_node_property_error_is_stable_and_stops_iteration() {
         let mut parser = Parser::new_from_str("a: *nope\nb: 2\n");
 
         for _ in 0..4 {

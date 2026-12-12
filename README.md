@@ -668,9 +668,10 @@ To abandon a document after a syntax error or skip the rest of a healthy documen
 
 Every `ParserStack` supports recovery. After a syntax error, iteration stops and the stack
 retains the root parser and its input. Call `stack.proceed_next_document()` to resume at
-the next root document. You can also call it after a failed `push_include()` or to skip
-the rest of a healthy document. This discards all active includes. Discard any partial
-nodes in your consumer too.
+the next root document. A failed `push_include()` returns its error directly and leaves
+the active parsers in place. You can call `proceed_next_document()` after that failure or
+to skip the rest of a healthy document. Recovery discards all active includes. Discard
+any partial nodes in your consumer too.
 
 `Ok(true)` means another root document is ready. At EOF, `Ok(false)`
 leaves any trailing comments and the unread `StreamEnd` available. If lookahead returns

@@ -244,17 +244,17 @@ fn try_load_returns_error_buffered_by_peek() {
     let err = parser.try_load(&mut receiver, true).unwrap_err();
     assert_eq!(err, TryLoadError::Scan(buffered_error));
 
-    // The buffered error is consumed; the parser is exhausted afterwards.
+    // Consuming the buffered error stops ordinary reads.
     assert!(parser.next_event().is_none());
 }
 
-// --- parser.rs: a scan error returned by `load` or `try_load` exhausts the parser
+// A scan error returned by `load` or `try_load` stops reads until explicit recovery.
 
 /// An indentless sequence under an empty key whose first entry carries an invalid tag escape.
 ///
 /// The scanner reports the tag error after the parser has emitted the sequence start and while it
 /// is moving into the entry-node state. Resuming that transition used to hit an internal
-/// `unreachable!`, so a parser that returned this error must stay exhausted.
+/// `unreachable!`. Ordinary reads must never resume the interrupted transition.
 const SCAN_ERROR_MID_TRANSITION: &str = ":\n- !%";
 
 /// A receiver that counts the events it is given.
@@ -281,7 +281,7 @@ fn assert_load_scan_error_exhausts_parser<'input, T: BorrowedInput<'input>>(
         "events preceding the error must still be delivered"
     );
 
-    // Like `next_event` after an error, every later call finds the parser exhausted.
+    // No read method should restart parsing on its own.
     assert!(parser.peek().is_none());
     assert!(parser.next_event().is_none());
     parser.load(&mut events, multi).unwrap();
