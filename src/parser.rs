@@ -237,6 +237,7 @@ pub enum Event<'input> {
     #[non_exhaustive]
     Scalar {
         /// The scalar value after YAML escape processing.
+        /// Borrowed text may refer to the source or to immutable static storage.
         value: Cow<'input, str>,
         /// The source notation used for the scalar.
         style: ScalarStyle,

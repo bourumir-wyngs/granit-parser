@@ -55,7 +55,6 @@ extended_details = []
 test_equality = []
 
 [dependencies]
-arraydeque = { version = "0.5.1", default-features = false }
 smallvec = {  version = ">=1.6.1, < 2.0.0" }
 
 [dev-dependencies]

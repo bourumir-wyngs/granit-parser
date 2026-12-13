@@ -101,6 +101,15 @@ fn parse_fallible_iter(input: &str) -> usize {
     sink.events
 }
 
+#[divan::bench(args = [1000])]
+fn short_decimals_from_fallible_iterator(bencher: Bencher, entries: usize) {
+    let mut input = String::from("values:\n");
+    for value in 0..entries {
+        let _ = writeln!(input, "      - {}", value % 1000);
+    }
+    bencher.bench(|| parse_fallible_iter(black_box(&input)));
+}
+
 #[divan::bench(args = [64])]
 fn literal_scalars_from_char_iterator(bencher: Bencher, entries: usize) {
     let input = long_block_lines(entries, true);
