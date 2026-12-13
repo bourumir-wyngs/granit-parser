@@ -90,6 +90,8 @@ impl<T: Iterator<Item = char>> BufferedInput<T> {
     fn raw_read_front(&mut self) -> Option<char> {
         // In a full window, the just-consumed slot is also the slot to refill.
         if self.buffered == BUFFER_LEN {
+            // A refill that discovers EOF leaves at least one slot empty.
+            debug_assert!(!self.source_exhausted);
             if let Some(next) = self.input.next() {
                 let value = core::mem::replace(&mut self.buffer[self.front % BUFFER_LEN], next);
                 self.front = (self.front + 1) % BUFFER_LEN;
@@ -112,6 +114,8 @@ impl<T: Iterator<Item = char>> BufferedInput<T> {
 impl<T: Iterator<Item = char>> Input for BufferedInput<T> {
     #[inline]
     fn lookahead(&mut self, count: usize) {
+        // Consuming methods restore the active window before returning.
+        debug_assert!(self.buffered >= self.lookahead || self.source_exhausted);
         if count > self.lookahead {
             self.lookahead = count.min(BUFFER_LEN);
             self.fill_lookahead();
