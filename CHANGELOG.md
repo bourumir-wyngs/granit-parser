@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Buffered character iterators now refill a full lookahead window in place and
+  represent end-of-input padding implicitly. This removes the `arraydeque` dependency.
+
+- Streamed plain scalars consisting of one to three ASCII digits now share static
+  text, avoiding a string allocation per entry in numeric sequences. Scalar values
+  retain their exact spelling, including leading zeros.
+
 ## 3.1.0
 
 - Added `ParserStack::proceed_next_document()` to skip a root document or resume

@@ -3,7 +3,6 @@ use crate::error::ErrorKind;
 use crate::input::{BorrowedInput, Input};
 
 use alloc::string::String;
-use arraydeque::ArrayDeque;
 
 /// The size of the [`BufferedInput`] buffer.
 ///
@@ -28,10 +27,12 @@ const BUFFER_LEN: usize = 16;
 pub struct BufferedInput<T: Iterator<Item = char>> {
     /// The iterator source.
     input: T,
-    /// Buffer for the next characters to consume.
-    buffer: ArrayDeque<char, BUFFER_LEN>,
-    /// Number of front buffer characters that came from the iterator, not EOF padding.
-    real_buffered: usize,
+    /// Ring of real characters. Lookahead past the end reads as NUL without storing padding.
+    buffer: [char; BUFFER_LEN],
+    /// Index of the next character to consume.
+    front: usize,
+    /// Number of real characters, including any literal NULs.
+    buffered: usize,
     /// Largest active lookahead window requested by the scanner.
     lookahead: usize,
     /// Whether the wrapped iterator has reported EOF.
@@ -44,82 +45,77 @@ impl<T: Iterator<Item = char>> BufferedInput<T> {
     pub fn new(input: T) -> Self {
         Self {
             input,
-            buffer: ArrayDeque::default(),
-            real_buffered: 0,
+            buffer: ['\0'; BUFFER_LEN],
+            front: 0,
+            buffered: 0,
             lookahead: 0,
             source_exhausted: false,
         }
     }
 
-    fn push_source_or_padding(&mut self) {
-        let c = if self.source_exhausted {
-            '\0'
-        } else if let Some(c) = self.input.next() {
-            self.real_buffered += 1;
-            c
-        } else {
-            self.source_exhausted = true;
-            '\0'
-        };
-        self.buffer.push_back(c).unwrap();
+    fn get(&self, offset: usize) -> Option<char> {
+        (offset < self.buffered).then(|| self.buffer[(self.front + offset) % BUFFER_LEN])
+    }
+
+    fn push(&mut self, character: char) {
+        self.buffer[(self.front + self.buffered) % BUFFER_LEN] = character;
+        self.buffered += 1;
+    }
+
+    fn pop(&mut self) -> Option<char> {
+        let character = self.get(0)?;
+        self.front = (self.front + 1) % BUFFER_LEN;
+        self.buffered -= 1;
+        Some(character)
+    }
+
+    fn read_source(&mut self) -> Option<char> {
+        if self.source_exhausted {
+            return None;
+        }
+        let character = self.input.next();
+        self.source_exhausted = character.is_none();
+        character
     }
 
     fn fill_lookahead(&mut self) {
-        while self.buffer.len() < self.lookahead {
-            self.push_source_or_padding();
+        while self.buffered < self.lookahead {
+            let Some(c) = self.read_source() else {
+                break;
+            };
+            self.push(c);
         }
     }
 
-    fn pop_buffered(&mut self) -> Option<(char, bool)> {
-        let c = self.buffer.pop_front()?;
-        let is_real = self.real_buffered > 0;
-        if is_real {
-            self.real_buffered -= 1;
-        }
-        Some((c, is_real))
-    }
-
-    fn read_source_or_eof(&mut self) -> (char, bool) {
-        if self.source_exhausted {
-            ('\0', false)
-        } else if let Some(c) = self.input.next() {
-            (c, true)
-        } else {
-            self.source_exhausted = true;
-            ('\0', false)
-        }
-    }
-
-    fn raw_read_front(&mut self) -> (char, bool) {
-        let read = self
-            .pop_buffered()
-            .unwrap_or_else(|| self.read_source_or_eof());
-        self.fill_lookahead();
-        read
-    }
-
-    fn skip_one(&mut self) -> bool {
-        let skipped = match self.pop_buffered() {
-            Some((_, true)) => true,
-            Some((_, false)) => {
-                self.buffer.push_front('\0').unwrap();
-                false
+    fn raw_read_front(&mut self) -> Option<char> {
+        // In a full window, the just-consumed slot is also the slot to refill.
+        if self.buffered == BUFFER_LEN {
+            if let Some(next) = self.input.next() {
+                let value = core::mem::replace(&mut self.buffer[self.front % BUFFER_LEN], next);
+                self.front = (self.front + 1) % BUFFER_LEN;
+                return Some(value);
             }
-            None => self.read_source_or_eof().1,
-        };
-
-        if skipped {
-            self.fill_lookahead();
+            self.source_exhausted = true;
         }
-        skipped
+        self.read_front_and_refill()
+    }
+
+    // Keep refill and EOF handling off the hot path for a full lookahead window.
+    #[inline(never)]
+    fn read_front_and_refill(&mut self) -> Option<char> {
+        let character = self.pop().or_else(|| self.read_source())?;
+        self.fill_lookahead();
+        Some(character)
     }
 }
 
 impl<T: Iterator<Item = char>> Input for BufferedInput<T> {
     #[inline]
     fn lookahead(&mut self, count: usize) {
-        self.lookahead = self.lookahead.max(count.min(BUFFER_LEN));
-        self.fill_lookahead();
+        if count > self.lookahead {
+            self.lookahead = count.min(BUFFER_LEN);
+            self.fill_lookahead();
+        }
     }
 
     #[inline]
@@ -134,24 +130,21 @@ impl<T: Iterator<Item = char>> Input for BufferedInput<T> {
 
     #[inline]
     fn raw_read_ch(&mut self) -> char {
-        self.raw_read_front().0
+        self.raw_read_front().unwrap_or('\0')
     }
 
     #[inline]
     fn raw_read_non_breakz_ch(&mut self) -> Option<char> {
-        if let Some(c) = self.buffer.front().copied() {
+        if let Some(c) = self.get(0) {
             if is_breakz(c) {
                 None
             } else {
-                Some(self.raw_read_front().0)
+                self.raw_read_front()
             }
         } else {
-            let (c, is_real) = self.read_source_or_eof();
-            if !is_real {
-                None
-            } else if is_breakz(c) {
-                self.buffer.push_back(c).unwrap();
-                self.real_buffered += 1;
+            let c = self.read_source()?;
+            if is_breakz(c) {
+                self.push(c);
                 None
             } else {
                 self.fill_lookahead();
@@ -163,14 +156,14 @@ impl<T: Iterator<Item = char>> Input for BufferedInput<T> {
     fn fetch_block_scalar_line(&mut self, out: &mut String) -> usize {
         let mut consumed = 0;
 
-        // Drain existing lookahead before reading directly from the iterator. Keep both
-        // real delimiters and EOF padding at the front of the logical stream.
-        while let Some(character) = self.buffer.front().copied() {
+        // Drain existing lookahead before reading directly from the iterator.
+        // Leave a real delimiter at the front of the logical stream.
+        while let Some(character) = self.get(0) {
             if is_breakz(character) {
                 self.fill_lookahead();
                 return consumed;
             }
-            self.pop_buffered();
+            self.pop();
             out.push(character);
             consumed += 1;
         }
@@ -178,8 +171,7 @@ impl<T: Iterator<Item = char>> Input for BufferedInput<T> {
         if !self.source_exhausted {
             for character in self.input.by_ref() {
                 if is_breakz(character) {
-                    self.buffer.push_back(character).unwrap();
-                    self.real_buffered += 1;
+                    self.push(character);
                     self.fill_lookahead();
                     return consumed;
                 }
@@ -197,13 +189,13 @@ impl<T: Iterator<Item = char>> Input for BufferedInput<T> {
 
     #[inline]
     fn skip(&mut self) {
-        self.skip_one();
+        self.raw_read_front();
     }
 
     #[inline]
     fn skip_n(&mut self, count: usize) {
         for _ in 0..count {
-            if !self.skip_one() {
+            if self.raw_read_front().is_none() {
                 break;
             }
         }
@@ -211,17 +203,17 @@ impl<T: Iterator<Item = char>> Input for BufferedInput<T> {
 
     #[inline]
     fn peek(&self) -> char {
-        self.buffer.front().copied().unwrap_or('\0')
+        self.get(0).unwrap_or('\0')
     }
 
     #[inline]
     fn peek_nth(&self, n: usize) -> char {
-        self.buffer.get(n).copied().unwrap_or('\0')
+        self.get(n).unwrap_or('\0')
     }
 
     #[inline]
     fn next_is_z(&self) -> bool {
-        self.source_exhausted && self.real_buffered == 0
+        self.source_exhausted && self.buffered == 0
     }
 }
 
@@ -471,6 +463,59 @@ mod tests {
         assert_eq!(buffered.buflen(), str_input.buflen());
         assert_eq!(buffered.buf_is_empty(), str_input.buf_is_empty());
         assert_eq!(buffered.peek(), str_input.peek());
+    }
+
+    #[test]
+    fn full_window_wraps_and_distinguishes_literal_nul_from_eof() {
+        let text = "0123456789abcdefghijklmnopqrstuv\0é";
+        let mut source = text.chars();
+        let mut exhausted = false;
+        let mut input = BufferedInput::new(core::iter::from_fn(|| {
+            assert!(!exhausted, "polled the source after EOF");
+            let next = source.next();
+            exhausted = next.is_none();
+            next
+        }));
+        input.lookahead(BUFFER_LEN);
+        let mut remaining = text.chars();
+        for expected in text.chars() {
+            assert!(!input.next_is_z());
+            assert_eq!(input.peek(), expected);
+            assert_eq!(
+                input.peek_nth(BUFFER_LEN - 1),
+                remaining.clone().nth(BUFFER_LEN - 1).unwrap_or('\0')
+            );
+            assert_eq!(input.raw_read_ch(), expected);
+            remaining.next();
+        }
+        assert_eq!(input.buflen(), BUFFER_LEN);
+        assert!(input.next_is_z());
+        assert_eq!(input.raw_read_ch(), '\0');
+        input.skip_n(BUFFER_LEN);
+        assert!(input.next_is_z());
+    }
+
+    #[test]
+    fn fallible_full_window_retains_buffered_characters_when_refill_fails() {
+        let error = ErrorKind::InputIo {
+            error: crate::InputIoError::from_message("refill failed"),
+        };
+        let source = core::iter::repeat(Ok('x'))
+            .take(BUFFER_LEN)
+            .chain(core::iter::once(Err(error.clone())))
+            .chain(core::iter::once_with(|| {
+                panic!("polled after source error")
+            }));
+        let mut input = FallibleBufferedInput::new(source);
+        input.lookahead(BUFFER_LEN);
+        assert!(input.take_source_error().is_none());
+        assert_eq!(input.raw_read_ch(), 'x');
+        assert_eq!(input.take_source_error(), Some(error));
+        assert_eq!(input.peek_nth(BUFFER_LEN - 2), 'x');
+        assert_eq!(input.peek_nth(BUFFER_LEN - 1), '\0');
+        input.skip_n(BUFFER_LEN - 1);
+        assert!(input.next_is_z());
+        assert!(input.take_source_error().is_none());
     }
 
     #[test]

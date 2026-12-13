@@ -1174,6 +1174,8 @@ pub struct Scanner<'input, T> {
     buf_leading_break: String,
     buf_trailing_breaks: String,
     buf_whitespaces: String,
+    /// Empty scratch space reclaimed when a streamed plain scalar uses static text.
+    buf_plain_scalar: Option<String>,
 }
 
 impl<'input, T: BorrowedInput<'input>> Iterator for Scanner<'input, T> {
@@ -1618,6 +1620,7 @@ impl<'input, T: BorrowedInput<'input>> Scanner<'input, T> {
             buf_leading_break: String::with_capacity(128),
             buf_trailing_breaks: String::with_capacity(128),
             buf_whitespaces: String::with_capacity(128),
+            buf_plain_scalar: None,
         }
     }
 
@@ -4531,6 +4534,7 @@ impl<'input, T: BorrowedInput<'input>> Scanner<'input, T> {
     /// some contexts.
     #[allow(clippy::too_many_lines)]
     fn scan_plain_scalar(&mut self) -> Result<Token<'input>, ScanError> {
+        const INITIAL_CAPACITY: usize = 32;
         self.unroll_non_block_indents();
         let indent = self.indent + 1;
         let start_mark = self.mark;
@@ -4538,7 +4542,11 @@ impl<'input, T: BorrowedInput<'input>> Scanner<'input, T> {
         let borrow_start = start_mark
             .byte_offset()
             .filter(|start| self.try_borrow_slice(*start, *start).is_some());
-        let mut string = borrow_start.is_none().then(|| String::with_capacity(32));
+        let mut string = borrow_start.is_none().then(|| {
+            self.buf_plain_scalar
+                .take()
+                .unwrap_or_else(|| String::with_capacity(INITIAL_CAPACITY))
+        });
         let mut has_content = false;
         self.buf_whitespaces.clear();
         self.buf_leading_break.clear();
@@ -4733,7 +4741,17 @@ impl<'input, T: BorrowedInput<'input>> Scanner<'input, T> {
             let contents = if let Some(slice) = borrowed_contents {
                 Cow::Borrowed(slice)
             } else {
-                Cow::Owned(string.expect("owned plain scalar has an output buffer"))
+                let mut owned = string.expect("owned plain scalar has an output buffer");
+                if let Some(decimal) = short_decimal_text(&owned) {
+                    // A custom input can request a large scanning buffer even for short text.
+                    if owned.capacity() <= INITIAL_CAPACITY {
+                        owned.clear();
+                        self.buf_plain_scalar = Some(owned);
+                    }
+                    Cow::Borrowed(decimal)
+                } else {
+                    Cow::Owned(owned)
+                }
             };
 
             Ok(Token(
@@ -5160,6 +5178,42 @@ impl<'input, T: BorrowedInput<'input>> Scanner<'input, T> {
             *current = started;
         }
     }
+}
+
+/// Return the exact spelling of one to three ASCII digits from immutable storage.
+/// The table contains `000001…998999`; taking a suffix also preserves leading zeros.
+fn short_decimal_text(text: &str) -> Option<&'static str> {
+    const DIGITS: &str = {
+        const BYTES: [u8; 3000] = {
+            let digits = b"0123456789";
+            let mut bytes = [0; 3000];
+            let mut i = 0;
+            while i < 1000 {
+                bytes[3 * i] = digits[i / 100];
+                bytes[3 * i + 1] = digits[(i / 10) % 10];
+                bytes[3 * i + 2] = digits[i % 10];
+                i += 1;
+            }
+            bytes
+        };
+        match core::str::from_utf8(&BYTES) {
+            Ok(digits) => digits,
+            Err(_) => panic!("decimal table contains only ASCII digits"),
+        }
+    };
+
+    if !(1..=3).contains(&text.len()) {
+        return None;
+    }
+    let mut number = 0;
+    for byte in text.bytes() {
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        number = 10 * number + usize::from(byte - b'0');
+    }
+    let end = 3 * (number + 1);
+    Some(&DIGITS[end - text.len()..end])
 }
 
 #[cfg(test)]
