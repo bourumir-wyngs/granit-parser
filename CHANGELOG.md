@@ -6,8 +6,8 @@
   represent end-of-input padding implicitly. This removes the `arraydeque` dependency.
 
 - Streamed plain scalars consisting of one to three ASCII digits now share static
-  text, avoiding a string allocation per entry in numeric sequences. Scalar values
-  retain their exact spelling, including leading zeros.
+  text and reuse scanner scratch space, including with custom lookahead sizes.
+  Scalar values retain their exact spelling, including leading zeros.
 
 ## 3.1.0
 

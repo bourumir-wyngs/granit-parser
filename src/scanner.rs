@@ -4743,11 +4743,8 @@ impl<'input, T: BorrowedInput<'input>> Scanner<'input, T> {
             } else {
                 let mut owned = string.expect("owned plain scalar has an output buffer");
                 if let Some(decimal) = short_decimal_text(&owned) {
-                    // A custom input can request a large scanning buffer even for short text.
-                    if owned.capacity() <= INITIAL_CAPACITY {
-                        owned.clear();
-                        self.buf_plain_scalar = Some(owned);
-                    }
+                    owned.clear();
+                    self.buf_plain_scalar = Some(owned);
                     Cow::Borrowed(decimal)
                 } else {
                     Cow::Owned(owned)
@@ -5465,12 +5462,12 @@ mod test {
         }
     }
 
-    struct SmallReportedBufferInput<'input> {
+    struct ReportedBufferInput<'input> {
         inner: StrInput<'input>,
         reported_bufmaxlen: usize,
     }
 
-    impl<'input> SmallReportedBufferInput<'input> {
+    impl<'input> ReportedBufferInput<'input> {
         fn new(source: &'input str, reported_bufmaxlen: usize) -> Self {
             Self {
                 inner: StrInput::new(source),
@@ -5479,7 +5476,7 @@ mod test {
         }
     }
 
-    impl Input for SmallReportedBufferInput<'_> {
+    impl Input for ReportedBufferInput<'_> {
         fn lookahead(&mut self, count: usize) {
             self.inner.lookahead(count);
         }
@@ -5517,7 +5514,7 @@ mod test {
         }
     }
 
-    impl<'input> BorrowedInput<'input> for SmallReportedBufferInput<'input> {
+    impl<'input> BorrowedInput<'input> for ReportedBufferInput<'input> {
         fn slice_borrowed(&self, start: usize, end: usize) -> Option<&'input str> {
             self.inner.slice_borrowed(start, end)
         }
@@ -5583,7 +5580,7 @@ mod test {
 
     #[test]
     fn block_scalar_indent_tolerates_small_reported_bufmaxlen() {
-        let mut scanner = Scanner::new(SmallReportedBufferInput::new("|\n  value\n", 0));
+        let mut scanner = Scanner::new(ReportedBufferInput::new("|\n  value\n", 0));
 
         let scalar = scanner
             .find_map(
@@ -5605,7 +5602,7 @@ mod test {
 
     #[test]
     fn plain_scalar_chunk_tolerates_small_reported_bufmaxlen() {
-        let mut scanner = Scanner::new(SmallReportedBufferInput::new("plain\n", 0));
+        let mut scanner = Scanner::new(ReportedBufferInput::new("plain\n", 0));
 
         let scalar = scanner
             .find_map(
@@ -5623,6 +5620,27 @@ mod test {
             .expect("expected plain scalar token");
 
         assert_eq!(scalar, "plain");
+    }
+
+    #[test]
+    fn short_decimals_keep_the_scratch_buffer_for_custom_lookahead_sizes() {
+        for width in [31, 32, 64, 4096] {
+            let input = ReportedBufferInput::new("007", width);
+            let mut scanner = Scanner::new(input);
+            let value = scanner.find_map(|token| match token.unwrap().1 {
+                TokenType::Scalar { value, .. } => Some(value),
+                _ => None,
+            });
+
+            assert!(matches!(value, Some(Cow::Borrowed("007"))));
+            assert!(
+                scanner
+                    .buf_plain_scalar
+                    .as_ref()
+                    .is_some_and(String::is_empty),
+                "expected reusable scratch space at lookahead {width}"
+            );
+        }
     }
 
     fn first_token_slice(
