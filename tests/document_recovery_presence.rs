@@ -409,6 +409,29 @@ fn document_probe_and_empty_value_can_each_fill_the_comment_buffer() {
 
 #[cfg(feature = "comments")]
 #[test]
+fn recovery_after_collection_comment_overflow_discards_the_buffered_run() {
+    let source = "key:\n# a\n# b\n# c\n---\nhealthy\n";
+    let mut parser = Parser::new_from_str_with_options(
+        source,
+        granit_parser::options! { max_buffered_comment_events: 2 },
+    );
+    let error = parser.by_ref().find_map(Result::err).unwrap();
+    assert_eq!(error.kind(), &ErrorKind::TooManyComments);
+    assert!(parser.proceed_next_document().unwrap());
+
+    let remaining = parser.collect::<Result<Vec<_>, _>>().unwrap();
+    assert!(matches!(
+        remaining.first().unwrap().0,
+        Event::DocumentStart { explicit: true, .. }
+    ));
+    assert_eq!(remaining[1].0.scalar().unwrap().0, "healthy");
+    assert!(remaining
+        .iter()
+        .all(|(event, _)| !matches!(event, Event::Comment { .. })));
+}
+
+#[cfg(feature = "comments")]
+#[test]
 fn retry_after_comment_overflow_keeps_the_implicit_document() {
     let source = "first\n...\n# one\n# two\n# three\nsecond\n---\nthird\n";
     for limit in [0, 1] {

@@ -12,8 +12,9 @@ use granit_parser::{ErrorKind, Options, Parser, Scanner, StrInput};
 #[cfg(not(test))]
 use libfuzzer_sys::fuzz_target;
 
+// The modulus is part of the saved five-byte corpus format.
 #[cfg(feature = "comments")]
-const COMMENT_LIMITS: &[usize] = &[0, 1, 31, 32, 33, 95, 96, 97, 255, 1023, 1024, 1025];
+const COMMENT_LIMITS: [usize; 9] = [0, 1, 31, 32, 33, 95, 96, 97, 255];
 const KEY_LIMITS: &[usize] = &[0, 1, 15, 16, 17, 127, 128, 129, 1023, 1024, 1025, 4096];
 const FLOW_LIMITS: &[usize] = &[0, 1, 2, 254, 255, 256, 512];
 // A zero selector keeps the previously implicit default for each newly fuzzed option.
@@ -21,7 +22,7 @@ const BLOCK_LIMITS: &[usize] = &[255, 0, 1, 2, 31, 32, 33, 254, 256];
 const DIRECTIVE_LIMITS: &[usize] = &[1024, 0, 1, 2, 7, 8, 15, 16, 17, 1023, 1025, 4096];
 const PARAM_LIMITS: &[usize] = &[16, 0, 1, 2, 15, 17, 31, 32];
 
-fn assert_outcome(input: &str, options: Options, expected_error: Option<&ErrorKind>) {
+fn assert_parser_outcome(input: &str, options: Options, expected_error: Option<&ErrorKind>) {
     let parser_error = Parser::new_from_str_with_options(input, options.clone())
         .find_map(Result::err)
         .map(|error| error.kind().clone());
@@ -30,6 +31,11 @@ fn assert_outcome(input: &str, options: Options, expected_error: Option<&ErrorKi
         expected_error,
         "generated input: {input:?}"
     );
+    parse_with_options(input, options);
+}
+
+fn assert_outcome(input: &str, options: Options, expected_error: Option<&ErrorKind>) {
+    assert_parser_outcome(input, options.clone(), expected_error);
     let scanner_error = Scanner::with_options(StrInput::new(input), options.clone())
         .find_map(Result::err)
         .map(|error| error.kind().clone());
@@ -38,7 +44,6 @@ fn assert_outcome(input: &str, options: Options, expected_error: Option<&ErrorKi
         expected_error,
         "generated input: {input:?}"
     );
-    parse_with_options(input, options.clone());
     scan_with_options(input, options);
 }
 
@@ -101,6 +106,25 @@ fn check_generated_boundary(mode: u8, flags: u8, selector: u8) {
 // Exercise option boundaries independently of the grammar-specific targets. Bytes before the
 // UTF-8 payload choose the oracle and values around meaningful resource-limit boundaries.
 pub fn check_input(data: &[u8]) {
+    // Two-byte inputs were previously ignored. Only the parser buffers comment events.
+    #[cfg(feature = "comments")]
+    if let [251, selector] = data {
+        let limit = 1023 + usize::from(*selector % 3);
+        let options = granit_parser::options! { max_buffered_comment_events: limit };
+        let comments = "#\n".repeat(limit);
+        assert_parser_outcome(
+            &format!("key:\n{comments}next: value\n"),
+            options.clone(),
+            None,
+        );
+        assert_parser_outcome(
+            &format!("key:\n{comments}#\nnext: value\n"),
+            options,
+            Some(&ErrorKind::TooManyComments),
+        );
+        return;
+    }
+
     let [mode, flags, comment, key, flow, input @ ..] = data else {
         return;
     };

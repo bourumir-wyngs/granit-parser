@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- Raised the default `Options::max_buffered_comment_events` to 1024 for both
-  strings and streams. Collection lookahead and document recovery now share
-  one compact comment buffer that grows on demand.
+- Raised the default `Options::max_buffered_comment_events` from 96 to 1024.
+  Collection lookahead and document recovery now share one compact comment
+  buffer that grows on demand.
 
 - Buffered character iterators now refill a full lookahead window in place and
   represent end-of-input padding implicitly. This removes the `arraydeque` dependency.

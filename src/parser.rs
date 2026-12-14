@@ -1054,19 +1054,20 @@ struct BufferedComment<'input> {
 
 #[cfg(feature = "comments")]
 impl<'input> BufferedComment<'input> {
-    fn into_event(self) -> (Event<'input>, Span) {
+    fn end(&self) -> Marker {
         let start = self.start;
         // The span includes the ASCII '#' but the raw text excludes it.
-        let end = Marker::new(
+        Marker::new(
             start.index() + self.chars,
             start.line(),
             start.col() + self.chars,
         )
-        .with_byte_offset(start.byte_offset().map(|byte| byte + 1 + self.value.len()));
-        (
-            Event::comment(self.value, self.placement),
-            Span::new(start, end),
-        )
+        .with_byte_offset(start.byte_offset().map(|byte| byte + 1 + self.value.len()))
+    }
+
+    fn into_event(self) -> (Event<'input>, Span) {
+        let span = Span::new(self.start, self.end());
+        (Event::comment(self.value, self.placement), span)
     }
 }
 
@@ -2115,12 +2116,16 @@ impl<'input, T: BorrowedInput<'input>> Parser<'input, T> {
     #[cfg(feature = "comments")]
     fn buffer_peeked_comment(&mut self) {
         let (value, placement, span) = self.take_comment();
-        self.buffered_comments.push_back(BufferedComment {
+        let comment = BufferedComment {
             start: span.start,
             chars: span.len(),
             value,
             placement,
-        });
+        };
+        debug_assert_eq!(comment.end(), span.end);
+        // Marker equality deliberately ignores optional byte offsets.
+        debug_assert_eq!(comment.end().byte_offset(), span.end.byte_offset());
+        self.buffered_comments.push_back(comment);
     }
 
     /// Buffer a run directly in its replay queue. Return whether any comments were found.
