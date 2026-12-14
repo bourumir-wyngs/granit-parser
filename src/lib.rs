@@ -115,7 +115,7 @@
 //! `comments` feature, comment tokens and events are emitted by default; setting
 //! `Options::emit_comments` to `false`
 //! recognizes and validates comments without capturing their text or emitting them. The defaults
-//! allow 96 buffered comment events, 1024 characters of simple-key lookahead, 1024 bytes of retained
+//! allow 1024 buffered comment events, 1024 characters of simple-key lookahead, 1024 bytes of retained
 //! directive data, 16 reserved-directive parameters, 255 nested flow collections, and 255 nested
 //! block collections.
 //! Existing constructors use these defaults.

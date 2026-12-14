@@ -52,6 +52,12 @@ to `false` or disabling the default `comments` Cargo feature. The field is alway
 defaults to `true` with the feature enabled and `false` without it. Setting it to `true` has no
 effect without the feature. Comments are still recognized and validated as YAML syntax.
 
+When the parser needs to look past comments to resolve an entry after `:` or `-`, or to
+find the next document during recovery, it buffers up to 1024 comments by default.
+`Options::max_buffered_comment_events` controls this limit for both strings and streams.
+The buffer grows on demand. Comments emitted directly, including leading file comments,
+do not count toward this limit.
+
 Document starts are emitted as [`Event::DocumentStart { explicit, version, .. }`](https://docs.rs/granit-parser/latest/granit_parser/enum.Event.html#variant.DocumentStart), where `version` is the optional [`YamlVersion`](https://docs.rs/granit-parser/latest/granit_parser/struct.YamlVersion.html) declared by a preceding `%YAML` directive for that document.
 
 Enable `extended_details` to run this example and inspect the additional fields:

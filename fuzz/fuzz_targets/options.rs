@@ -13,7 +13,7 @@ use granit_parser::{ErrorKind, Options, Parser, Scanner, StrInput};
 use libfuzzer_sys::fuzz_target;
 
 #[cfg(feature = "comments")]
-const COMMENT_LIMITS: &[usize] = &[0, 1, 31, 32, 33, 95, 96, 97, 255];
+const COMMENT_LIMITS: &[usize] = &[0, 1, 31, 32, 33, 95, 96, 97, 255, 1023, 1024, 1025];
 const KEY_LIMITS: &[usize] = &[0, 1, 15, 16, 17, 127, 128, 129, 1023, 1024, 1025, 4096];
 const FLOW_LIMITS: &[usize] = &[0, 1, 2, 254, 255, 256, 512];
 // A zero selector keeps the previously implicit default for each newly fuzzed option.

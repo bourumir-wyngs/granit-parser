@@ -130,7 +130,9 @@ pub struct Options {
     /// Maximum number of consecutive comment events buffered while resolving an ambiguous
     /// collection entry or looking for the next document during recovery.
     ///
-    /// The default is 96. A value of zero rejects the first comment that would need buffering.
+    /// The default is 1024. A value of zero rejects the first comment that would need buffering.
+    /// The buffer grows on demand. Streaming inputs also retain the text of each buffered
+    /// comment, so this count alone does not bound the number of bytes allocated.
     /// This option is available only with the `comments` Cargo feature.
     #[cfg(feature = "comments")]
     pub max_buffered_comment_events: usize,
@@ -191,7 +193,7 @@ impl Default for Options {
             emit_anchor_events: false,
             emit_comments: cfg!(feature = "comments"),
             #[cfg(feature = "comments")]
-            max_buffered_comment_events: 96,
+            max_buffered_comment_events: 1024,
             simple_key_max_lookahead: 1024,
             flow_nesting_limit: 255,
             block_nesting_limit: 255,
