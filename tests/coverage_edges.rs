@@ -84,6 +84,31 @@ fn flow_sequence_explicit_mapping_can_omit_value() {
 }
 
 #[test]
+fn flow_sequence_explicit_mapping_can_omit_key_before_value() {
+    for (input, expected) in [
+        ("[? :]", "+SEQ +MAP ~ ~ -MAP -SEQ"),
+        ("[ ? : ]", "+SEQ +MAP ~ ~ -MAP -SEQ"),
+        ("[? : bar]", "+SEQ +MAP ~ bar -MAP -SEQ"),
+        ("[foo, ? :]", "+SEQ foo +MAP ~ ~ -MAP -SEQ"),
+        ("[? :, foo]", "+SEQ +MAP ~ ~ -MAP foo -SEQ"),
+    ] {
+        let events = parse_events(input).unwrap_or_else(|error| panic!("{input:?}: {error}"));
+        let outline: Vec<String> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::SequenceStart { .. } => Some("+SEQ".to_owned()),
+                Event::SequenceEnd { .. } => Some("-SEQ".to_owned()),
+                Event::MappingStart { .. } => Some("+MAP".to_owned()),
+                Event::MappingEnd { .. } => Some("-MAP".to_owned()),
+                Event::Scalar { value, .. } => Some(value.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(outline.join(" "), expected, "input: {input:?}");
+    }
+}
+
+#[test]
 fn flow_sequence_entry_requires_comma_before_next_collection() {
     assert_eq!(
         first_error_info("[a [b]]"),
