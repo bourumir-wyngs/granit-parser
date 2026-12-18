@@ -45,6 +45,9 @@ block scalars. Each target documents its remaining control bytes.
 For raw `options` inputs, bit `0x80` of the second byte selects strict indentation for parser,
 scanner, and comment-suppression checks. The seed corpus includes conforming and under-indented
 inputs in both modes, with comment emission enabled and disabled.
+The `options` target also accepts exactly two bytes `[251, selector]`. Selectors 0, 1 and 2
+exercise comment limits of 1023, 1024 and 1025 respectively, each at the limit and one over.
+The original five-byte header keeps its nine-way comment limit selector.
 
 When a run fails, retain the artifact under `fuzz/artifacts/<target>/`, reproduce and minimize it,
 then add a deterministic regression. Establish the expected result from the YAML rules or public

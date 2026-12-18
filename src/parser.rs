@@ -1041,6 +1041,36 @@ struct PendingAnchor<'input> {
     node_emitted: bool,
 }
 
+/// A comment covers one line from the '#' up to the line break, with no tag
+/// or indentation metadata. Keep its character count to avoid rescanning UTF-8.
+#[cfg(feature = "comments")]
+#[derive(Debug)]
+struct BufferedComment<'input> {
+    start: Marker,
+    chars: usize,
+    value: Cow<'input, str>,
+    placement: Placement,
+}
+
+#[cfg(feature = "comments")]
+impl<'input> BufferedComment<'input> {
+    fn end(&self) -> Marker {
+        let start = self.start;
+        // The span includes the ASCII '#' but the raw text excludes it.
+        Marker::new(
+            start.index() + self.chars,
+            start.line(),
+            start.col() + self.chars,
+        )
+        .with_byte_offset(start.byte_offset().map(|byte| byte + 1 + self.value.len()))
+    }
+
+    fn into_event(self) -> (Event<'input>, Span) {
+        let span = Span::new(self.start, self.end());
+        (Event::comment(self.value, self.placement), span)
+    }
+}
+
 /// A YAML parser.
 #[derive(Debug)]
 #[allow(clippy::struct_excessive_bools)] // Independent parsing policies and state flags.
@@ -1083,12 +1113,12 @@ pub struct Parser<'input, T: BorrowedInput<'input>> {
     /// the same ordering.
     #[cfg(feature = "comments")]
     deferred_error: Option<ScanError>,
-    /// YAML events buffered by parser states that need to emit an earlier synthetic node first.
+    /// Up to two synthetic nodes to interleave with buffered comments.
     #[cfg(feature = "comments")]
     queued_events: VecDeque<(Event<'input>, Span)>,
-    /// Retained storage for collecting and ordering comments between syntax events.
+    /// One queue shared by collection lookahead and document presence checks.
     #[cfg(feature = "comments")]
-    comment_scratch: Vec<(Event<'input>, Span)>,
+    buffered_comments: VecDeque<BufferedComment<'input>>,
 
     /// Pending indentation hint to be attached to the next emitted event span.
     ///
@@ -1585,7 +1615,7 @@ impl<'input, T: BorrowedInput<'input>> Parser<'input, T> {
             #[cfg(feature = "comments")]
             queued_events: VecDeque::new(),
             #[cfg(feature = "comments")]
-            comment_scratch: Vec::new(),
+            buffered_comments: VecDeque::new(),
 
             pending_key_indent: None,
             #[cfg(feature = "comments")]
@@ -1749,7 +1779,7 @@ impl<'input, T: BorrowedInput<'input>> Parser<'input, T> {
                 #[cfg(feature = "comments")]
                 {
                     self.queued_events.clear();
-                    self.comment_scratch.clear();
+                    self.buffered_comments.clear();
                     self.deferred_error = None;
                 }
                 self.failed = true;
@@ -1861,14 +1891,11 @@ impl<'input, T: BorrowedInput<'input>> Parser<'input, T> {
                 #[cfg(feature = "comments")]
                 QueuedTokenType::Comment(_) => {
                     let mark = token.0.start;
-                    if self.queued_events.len() >= self.max_buffered_comment_events {
+                    if self.buffered_comments.len() >= self.max_buffered_comment_events {
                         self.retry_document_lookahead = true;
                         return Err(ScanError::from_kind(mark, ErrorKind::TooManyComments));
                     }
-                    let comment = self
-                        .next_comment_event()?
-                        .expect("comment token disappeared after peek");
-                    self.queued_events.push_back(comment);
+                    self.buffer_peeked_comment();
                 }
                 _ => return Ok(true),
             }
@@ -1895,7 +1922,7 @@ impl<'input, T: BorrowedInput<'input>> Parser<'input, T> {
         {
             self.deferred_error = None;
             self.queued_events.clear();
-            self.comment_scratch.clear();
+            self.buffered_comments.clear();
             self.pending_node_anchor_id = None;
             self.pending_node_tag = None;
             self.pending_node_tag_span = None;
@@ -1953,7 +1980,7 @@ impl<'input, T: BorrowedInput<'input>> Parser<'input, T> {
             None => {
                 #[cfg(feature = "comments")]
                 {
-                    if let Some(event) = self.queued_events.pop_front() {
+                    if let Some(event) = self.pop_queued_event() {
                         Ok(self.apply_pending_key_indent(event))
                     } else if let Some(error) = self.deferred_error.take() {
                         return Err(error);
@@ -2067,147 +2094,102 @@ impl<'input, T: BorrowedInput<'input>> Parser<'input, T> {
     where
         'input: 'a,
     {
-        if self.scanner.comments_possible() {
-            self.next_comment_event()
-        } else {
-            Ok(None)
-        }
-    }
-
-    #[cfg(feature = "comments")]
-    fn next_comment_event<'a>(&mut self) -> Result<Option<(Event<'a>, Span)>, ScanError>
-    where
-        'input: 'a,
-    {
-        let is_comment = {
-            let token = self.peek_token()?;
-            matches!(token.1, QueuedTokenType::Comment(_))
-        };
-
-        if !is_comment {
+        if !self.scanner.comments_possible()
+            || !matches!(self.peek_token()?.1, QueuedTokenType::Comment(_))
+        {
             return Ok(None);
         }
-
-        let QueuedToken(span, token) = self.fetch_token();
-        match token {
-            QueuedTokenType::Comment(comment) => {
-                let placement = self.refined_comment_placement(span, comment.placement());
-                Ok(Some((
-                    Event::Comment {
-                        value: comment.into_text(),
-                        placement,
-                    },
-                    span,
-                )))
-            }
-            _ => unreachable!("comment token disappeared after peek"),
-        }
+        let (value, placement, span) = self.take_comment();
+        Ok(Some((Event::comment(value, placement), span)))
     }
 
+    /// Consume a previously peeked comment and resolve its placement before looking further.
+    #[cfg(feature = "comments")]
+    fn take_comment(&mut self) -> (Cow<'input, str>, Placement, Span) {
+        let QueuedToken(span, QueuedTokenType::Comment(comment)) = self.fetch_token() else {
+            unreachable!("comment token disappeared after peek")
+        };
+        let placement = self.refined_comment_placement(span, comment.placement());
+        (comment.into_text(), placement, span)
+    }
+
+    #[cfg(feature = "comments")]
+    fn buffer_peeked_comment(&mut self) {
+        let (value, placement, span) = self.take_comment();
+        let comment = BufferedComment {
+            start: span.start,
+            chars: span.len(),
+            value,
+            placement,
+        };
+        debug_assert_eq!(comment.end(), span.end);
+        // Marker equality deliberately ignores optional byte offsets.
+        debug_assert_eq!(comment.end().byte_offset(), span.end.byte_offset());
+        self.buffered_comments.push_back(comment);
+    }
+
+    /// Buffer a run directly in its replay queue. Return whether any comments were found.
     #[cfg(feature = "comments")]
     #[inline]
-    fn next_comment_events(&mut self) -> Result<Vec<(Event<'input>, Span)>, ScanError> {
+    fn buffer_comments(&mut self) -> Result<bool, ScanError> {
         if !self.scanner.comments_possible() {
-            return Ok(Vec::new());
+            return Ok(false);
         }
 
-        debug_assert_eq!(self.comment_scratch.len(), 0);
+        debug_assert!(self.buffered_comments.is_empty());
         loop {
-            match self
-                .peek_token()
-                .map(|token| matches!(token.1, QueuedTokenType::Comment(_)))
-            {
-                Ok(true) => {}
-                Err(error) if self.comment_scratch.is_empty() => return Err(error),
+            let mark = match self.peek_token() {
+                Ok(QueuedToken(span, QueuedTokenType::Comment(_))) => span.start,
+                Ok(_) => break,
                 Err(error) => {
+                    if self.buffered_comments.is_empty() {
+                        return Err(error);
+                    }
                     debug_assert!(self.deferred_error.is_none());
                     self.deferred_error = Some(error);
-                    return Ok(core::mem::take(&mut self.comment_scratch));
-                }
-                Ok(_) => {
-                    // Keep the allocation when this position has no comments.
-                    return Ok(if self.comment_scratch.is_empty() {
-                        Vec::new()
-                    } else {
-                        core::mem::take(&mut self.comment_scratch)
-                    });
-                }
-            }
-
-            if self.comment_scratch.len() >= self.max_buffered_comment_events {
-                self.comment_scratch.clear();
-                return Err(ScanError::from_kind(
-                    self.peek_token()?.0.start,
-                    ErrorKind::TooManyComments,
-                ));
-            }
-
-            let comment = match self.next_comment_event() {
-                Ok(comment) => comment.expect("comment token disappeared after peek"),
-                Err(error) => {
-                    self.comment_scratch.clear();
-                    return Err(error);
+                    break;
                 }
             };
-            self.comment_scratch.push(comment);
+
+            if self.buffered_comments.len() >= self.max_buffered_comment_events {
+                self.buffered_comments.clear();
+                return Err(ScanError::from_kind(mark, ErrorKind::TooManyComments));
+            }
+
+            self.buffer_peeked_comment();
             if self.deferred_error.is_some() {
-                return Ok(core::mem::take(&mut self.comment_scratch));
+                break;
             }
         }
+        Ok(!self.buffered_comments.is_empty())
     }
 
+    /// Merge by source position. A comment on the dash's line can precede the entry.
+    /// An indentless sequence start and its omitted first scalar share a position.
     #[cfg(feature = "comments")]
-    fn queue_tail_and_return_first(
-        &mut self,
-        mut events: Vec<(Event<'input>, Span)>,
-    ) -> (Event<'input>, Span) {
-        let first = {
-            let mut drained = events.drain(..);
-            let first = drained
-                .next()
-                .expect("event queue must contain at least one event");
-            self.queued_events.extend(drained);
-            first
+    fn pop_queued_event(&mut self) -> Option<(Event<'input>, Span)> {
+        let Some(comment) = self.buffered_comments.front() else {
+            return self.queued_events.pop_front();
         };
-        self.comment_scratch = events;
-        first
+        if self.queued_events.front().is_some_and(|(_, span)| {
+            comment.start.index() >= span.start.index()
+                && comment.start.index() + comment.chars >= span.end.index()
+        }) {
+            return self.queued_events.pop_front();
+        }
+        self.buffered_comments
+            .pop_front()
+            .map(BufferedComment::into_event)
     }
 
+    /// Return the first event of a nonempty comment run with any intervening nodes.
     #[cfg(feature = "comments")]
-    fn queue_event_by_span(
+    fn emit_with_comments<const N: usize>(
         &mut self,
-        mut comments: Vec<(Event<'input>, Span)>,
-        event: (Event<'input>, Span),
+        nodes: [(Event<'input>, Span); N],
     ) -> (Event<'input>, Span) {
-        let insert_at = comments
-            .iter()
-            .position(|(_, comment_span)| {
-                comment_span.start.index() >= event.1.start.index()
-                    && comment_span.end.index() >= event.1.end.index()
-            })
-            .unwrap_or(comments.len());
-        comments.insert(insert_at, event);
-        self.queue_tail_and_return_first(comments)
-    }
-
-    #[cfg(feature = "comments")]
-    fn queue_two_events_by_span(
-        &mut self,
-        mut comments: Vec<(Event<'input>, Span)>,
-        first: (Event<'input>, Span),
-        second: (Event<'input>, Span),
-    ) -> (Event<'input>, Span) {
-        let insert_at = comments
-            .iter()
-            .position(|(_, comment_span)| {
-                comment_span.start.index() >= first.1.start.index()
-                    && comment_span.end.index() >= first.1.end.index()
-            })
-            .unwrap_or(comments.len());
-        comments.reserve(2);
-        comments.insert(insert_at, first);
-        comments.insert(insert_at + 1, second);
-        self.queue_tail_and_return_first(comments)
+        self.queued_events.extend(nodes);
+        self.pop_queued_event().expect("pending comment or node")
     }
 
     #[cfg(feature = "comments")]
@@ -2887,8 +2869,8 @@ impl<'input, T: BorrowedInput<'input>> Parser<'input, T> {
                 );
                 #[cfg(feature = "comments")]
                 {
-                    let comments = match self.next_comment_events() {
-                        Ok(comments) => comments,
+                    let has_comments = match self.buffer_comments() {
+                        Ok(found) => found,
                         Err(error) if !matches!(error.kind(), ErrorKind::TooManyComments) => {
                             // `StrInput` can prove that a source has no comments and skips this
                             // lookahead, while streaming inputs must probe for one. If that probe
@@ -2896,17 +2878,16 @@ impl<'input, T: BorrowedInput<'input>> Parser<'input, T> {
                             // whether this already-recognized sequence start is emitted first.
                             debug_assert!(self.deferred_error.is_none());
                             self.deferred_error = Some(error);
-                            self.pending_empty_scalar_span = Some(mark);
-                            self.state = State::IndentlessSequenceEntryNode;
-                            return Ok(start);
+                            false
                         }
                         Err(error) => return Err(error),
                     };
-                    if comments.is_empty() {
+                    if !has_comments {
                         self.pending_empty_scalar_span = Some(mark);
                         self.state = State::IndentlessSequenceEntryNode;
-                        Ok(start)
-                    } else if let Ok(QueuedToken(
+                        return Ok(start);
+                    }
+                    if let Ok(QueuedToken(
                         _,
                         QueuedTokenType::BlockEntry
                         | QueuedTokenType::Key
@@ -2915,15 +2896,12 @@ impl<'input, T: BorrowedInput<'input>> Parser<'input, T> {
                     )) = self.peek_token()
                     {
                         self.state = State::IndentlessSequenceEntry;
-                        Ok(self.queue_two_events_by_span(
-                            comments,
-                            start,
-                            (Event::empty_scalar(), mark),
-                        ))
+                        let empty = (Event::empty_scalar(), mark);
+                        Ok(self.emit_with_comments([start, empty]))
                     } else {
                         self.pending_empty_scalar_span = Some(mark);
                         self.state = State::IndentlessSequenceEntryNode;
-                        Ok(self.queue_event_by_span(comments, start))
+                        Ok(self.emit_with_comments([start]))
                     }
                 }
                 #[cfg(not(feature = "comments"))]
@@ -3107,8 +3085,7 @@ impl<'input, T: BorrowedInput<'input>> Parser<'input, T> {
                 self.skip();
                 #[cfg(feature = "comments")]
                 {
-                    let comments = self.next_comment_events()?;
-                    if !comments.is_empty() {
+                    if self.buffer_comments()? {
                         if let Ok(QueuedToken(
                             _,
                             QueuedTokenType::Key
@@ -3117,13 +3094,11 @@ impl<'input, T: BorrowedInput<'input>> Parser<'input, T> {
                         )) = self.peek_token()
                         {
                             self.state = State::BlockMappingKey;
-                            return Ok(
-                                self.queue_event_by_span(comments, (Event::empty_scalar(), mark))
-                            );
+                            return Ok(self.emit_with_comments([(Event::empty_scalar(), mark)]));
                         }
                         self.pending_empty_scalar_span = Some(mark);
                         self.state = State::BlockMappingValueNode;
-                        return Ok(self.queue_tail_and_return_first(comments));
+                        return Ok(self.emit_with_comments([]));
                     }
                 }
                 self.block_mapping_value_node_with_empty_span(mark)
@@ -3262,8 +3237,7 @@ impl<'input, T: BorrowedInput<'input>> Parser<'input, T> {
                     self.skip();
                     #[cfg(feature = "comments")]
                     {
-                        let comments = self.next_comment_events()?;
-                        if comments.is_empty() {
+                        if !self.buffer_comments()? {
                             return self.flow_mapping_value_node_with_empty_span(span);
                         }
                         if let Ok(QueuedToken(
@@ -3272,14 +3246,12 @@ impl<'input, T: BorrowedInput<'input>> Parser<'input, T> {
                         )) = self.peek_token()
                         {
                             self.state = State::FlowMappingKey;
-                            return Ok(
-                                self.queue_event_by_span(comments, (Event::empty_scalar(), span))
-                            );
+                            return Ok(self.emit_with_comments([(Event::empty_scalar(), span)]));
                         }
 
                         self.pending_empty_scalar_span = Some(span);
                         self.state = State::FlowMappingValueNode;
-                        return Ok(self.queue_tail_and_return_first(comments));
+                        return Ok(self.emit_with_comments([]));
                     }
                     #[cfg(not(feature = "comments"))]
                     return self.flow_mapping_value_node_with_empty_span(span);
@@ -3377,8 +3349,7 @@ impl<'input, T: BorrowedInput<'input>> Parser<'input, T> {
                 self.skip();
                 #[cfg(feature = "comments")]
                 {
-                    let comments = self.next_comment_events()?;
-                    if !comments.is_empty() {
+                    if self.buffer_comments()? {
                         if let Ok(QueuedToken(
                             _,
                             QueuedTokenType::BlockEntry
@@ -3388,13 +3359,11 @@ impl<'input, T: BorrowedInput<'input>> Parser<'input, T> {
                         )) = self.peek_token()
                         {
                             self.state = State::IndentlessSequenceEntry;
-                            return Ok(
-                                self.queue_event_by_span(comments, (Event::empty_scalar(), mark))
-                            );
+                            return Ok(self.emit_with_comments([(Event::empty_scalar(), mark)]));
                         }
                         self.pending_empty_scalar_span = Some(mark);
                         self.state = State::IndentlessSequenceEntryNode;
-                        return Ok(self.queue_tail_and_return_first(comments));
+                        return Ok(self.emit_with_comments([]));
                     }
                 }
                 self.indentless_sequence_entry_node_with_empty_span(mark)
@@ -3462,21 +3431,18 @@ impl<'input, T: BorrowedInput<'input>> Parser<'input, T> {
                 self.skip();
                 #[cfg(feature = "comments")]
                 {
-                    let comments = self.next_comment_events()?;
-                    if !comments.is_empty() {
+                    if self.buffer_comments()? {
                         if let Ok(QueuedToken(
                             _,
                             QueuedTokenType::BlockEntry | QueuedTokenType::BlockEnd,
                         )) = self.peek_token()
                         {
                             self.state = State::BlockSequenceEntry;
-                            return Ok(
-                                self.queue_event_by_span(comments, (Event::empty_scalar(), mark))
-                            );
+                            return Ok(self.emit_with_comments([(Event::empty_scalar(), mark)]));
                         }
                         self.pending_empty_scalar_span = Some(mark);
                         self.state = State::BlockSequenceEntryNode;
-                        return Ok(self.queue_tail_and_return_first(comments));
+                        return Ok(self.emit_with_comments([]));
                     }
                 }
                 self.block_sequence_entry_node_with_empty_span(mark)
@@ -3695,8 +3661,10 @@ impl<'input, T: BorrowedInput<'input>> ParserTrait<'input> for Parser<'input, T>
 
         let has_buffered_result = self.current.is_some() || self.current_error.is_some();
         #[cfg(feature = "comments")]
-        let has_buffered_result =
-            has_buffered_result || self.deferred_error.is_some() || !self.queued_events.is_empty();
+        let has_buffered_result = has_buffered_result
+            || self.deferred_error.is_some()
+            || !self.queued_events.is_empty()
+            || !self.buffered_comments.is_empty();
         if self.state == State::End && !has_buffered_result {
             // The parser already completed the stream, so emit the terminal event again and stop.
             // Only success reaches `State::End`. The scanner's own stream-end flag is not a
@@ -3887,6 +3855,34 @@ mod test {
 
         assert!(matches!(event, Event::Comment { value: text, .. } if text == " deferred"));
         assert_eq!(parser.state, State::FlowNode);
+    }
+
+    #[cfg(feature = "comments")]
+    #[test]
+    fn full_comment_buffer_keeps_synthetic_nodes_separate() {
+        let slot_bytes = core::mem::size_of::<super::BufferedComment<'_>>();
+        assert!(slot_bytes <= 10 * core::mem::size_of::<usize>());
+
+        let limit = crate::Options::default().max_buffered_comment_events;
+        let rest = "# more\n".repeat(limit - 1);
+        let source = format!("key:\n- # first\n{rest}next: value\n");
+        let mut parser = Parser::new_from_str(&source);
+        assert_eq!(parser.buffered_comments.capacity(), 0);
+        let (first, _) = parser
+            .by_ref()
+            .map(Result::unwrap)
+            .find(|(event, _)| matches!(event, Event::Comment { .. }))
+            .unwrap();
+        assert!(matches!(
+            first,
+            Event::Comment {
+                value: Cow::Borrowed(" first"),
+                ..
+            }
+        ));
+        // SequenceStart and the omitted scalar follow the inline comment.
+        assert_eq!(parser.queued_events.len(), 2);
+        assert_eq!(parser.buffered_comments.len(), limit - 1);
     }
 
     #[cfg(feature = "comments")]

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Raised the default `Options::max_buffered_comment_events` from 96 to 1024.
+  Collection lookahead and document recovery now share one compact comment
+  buffer that grows on demand.
 - Fixed an explicit entry with an empty key in a flow sequence, such as `[? :]` or
   `[? : value]`, failing with "unexpected EOF while parsing an implicit flow mapping".
   It now reads as a single-pair mapping with an empty key, as the same entry does in a

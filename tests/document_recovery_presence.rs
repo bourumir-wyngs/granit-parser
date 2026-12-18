@@ -386,6 +386,52 @@ fn probing_respects_the_comment_buffer_limit_and_disabled_comments() {
 
 #[cfg(feature = "comments")]
 #[test]
+fn document_probe_and_empty_value_can_each_fill_the_comment_buffer() {
+    let limit = granit_parser::Options::default().max_buffered_comment_events;
+    let between = "# between\r\n".repeat(limit);
+    let inside = "# inside\r\n".repeat(limit);
+    let source = format!("first\n...\n{between}key:\n{inside}next: value\n");
+
+    // Normal iteration emits the inter-document comments without buffering them.
+    let mut reference = Parser::new_from_str(&source);
+    while !matches!(
+        reference.next().unwrap().unwrap().0,
+        Event::DocumentEnd { .. }
+    ) {}
+
+    let mut parser = Parser::new_from_iter(source.chars());
+    assert!(parser.proceed_next_document().unwrap());
+    for expected in reference {
+        assert_eq!(parser.next().unwrap().unwrap(), expected.unwrap());
+    }
+    assert!(parser.next().is_none());
+}
+
+#[cfg(feature = "comments")]
+#[test]
+fn recovery_after_collection_comment_overflow_discards_the_buffered_run() {
+    let source = "key:\n# a\n# b\n# c\n---\nhealthy\n";
+    let mut parser = Parser::new_from_str_with_options(
+        source,
+        granit_parser::options! { max_buffered_comment_events: 2 },
+    );
+    let error = parser.by_ref().find_map(Result::err).unwrap();
+    assert_eq!(error.kind(), &ErrorKind::TooManyComments);
+    assert!(parser.proceed_next_document().unwrap());
+
+    let remaining = parser.collect::<Result<Vec<_>, _>>().unwrap();
+    assert!(matches!(
+        remaining.first().unwrap().0,
+        Event::DocumentStart { explicit: true, .. }
+    ));
+    assert_eq!(remaining[1].0.scalar().unwrap().0, "healthy");
+    assert!(remaining
+        .iter()
+        .all(|(event, _)| !matches!(event, Event::Comment { .. })));
+}
+
+#[cfg(feature = "comments")]
+#[test]
 fn retry_after_comment_overflow_keeps_the_implicit_document() {
     let source = "first\n...\n# one\n# two\n# three\nsecond\n---\nthird\n";
     for limit in [0, 1] {

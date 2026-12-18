@@ -111,6 +111,8 @@ pub fn seeds(target: &str) -> Vec<Vec<u8>> {
                 }
             }
         }
+        // Append after existing seeds to preserve their filenames. Keep these exactly two bytes.
+        headers.extend((0..3).map(|selector| vec![251, selector]));
     }
     headers
 }

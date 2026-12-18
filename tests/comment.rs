@@ -971,6 +971,38 @@ fn empty_indentless_sequence_entry_after_comment_preserves_span_order() {
 }
 
 #[test]
+fn buffered_comments_preserve_unicode_spans_around_an_empty_entry() {
+    let yaml = "clé:\r\n- # café\r\n# 🪨\r\n- value\r\n";
+    let string = parser_events(yaml).unwrap();
+    let streamed = Parser::new_from_iter(yaml.chars())
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(string, streamed);
+    assert_monotonic_spans(&string);
+
+    let first = string
+        .iter()
+        .position(|(event, _)| matches!(event, Event::Comment { .. }))
+        .unwrap();
+    for events in [&string, &streamed] {
+        assert!(matches!(events[first + 1].0, Event::SequenceStart { .. }));
+        assert!(events[first + 2].0.scalar().unwrap().1.is_omitted());
+    }
+
+    // Span equality ignores byte offsets. Check both ends and exclude the CRLF.
+    for (index, raw) in [(first, "# café"), (first + 3, "# 🪨")] {
+        let (event, span) = &string[index];
+        assert!(matches!(event, Event::Comment { .. }));
+        assert_eq!(span.slice(yaml), Some(raw));
+        assert_eq!(span.len(), raw.chars().count());
+        assert_eq!(span.start.line(), span.end.line());
+        assert_eq!(span.end.col(), span.start.col() + span.len());
+        assert_eq!(streamed[index].1.start.byte_offset(), None);
+        assert_eq!(streamed[index].1.end.byte_offset(), None);
+    }
+}
+
+#[test]
 fn empty_flow_mapping_value_after_comment_preserves_span_order() {
     let yaml = "{key: # c\n}";
     let events = parser_events(yaml).expect("flow mapping should parse");
@@ -991,8 +1023,35 @@ fn max_buffered_empty_node_comment_runs_preserve_span_order() {
 
     for yaml in cases {
         let events = parser_events(&yaml).expect("parser should accept capped comment run");
+        let streamed = Parser::new_from_iter(yaml.chars())
+            .collect::<Result<Vec<_>, _>>()
+            .expect("stream should accept capped comment run");
+        assert_eq!(events, streamed);
         assert_monotonic_spans(&events);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|(event, _)| matches!(event, Event::Comment { .. }))
+                .count(),
+            default_limit
+        );
     }
+}
+
+#[test]
+fn buffered_comment_limit_reports_the_first_excess_comment() {
+    let limit = Options::default().max_buffered_comment_events;
+    let comments = long_comment_run(0, limit);
+    let yaml = format!("key:\n{comments}# excess\nnext: value\n");
+    let string = Parser::new_from_str(&yaml).find_map(Result::err).unwrap();
+    let stream = Parser::new_from_iter(yaml.chars())
+        .find_map(Result::err)
+        .unwrap();
+    assert_eq!(string, stream);
+    assert_eq!(string.kind(), &ErrorKind::TooManyComments);
+    assert_eq!(string.marker().line(), limit + 2);
+    assert_eq!(string.marker().byte_offset(), yaml.find("# excess"));
+    assert_eq!(stream.marker().byte_offset(), None);
 }
 
 #[test]
