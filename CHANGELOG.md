@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 3.1.1
 
 - Raised the default `Options::max_buffered_comment_events` from 96 to 1024.
   Collection lookahead and document recovery now share one compact comment
@@ -9,10 +9,8 @@
   `[? : value]`, failing with "unexpected EOF while parsing an implicit flow mapping".
   It now reads as a single-pair mapping with an empty key, as the same entry does in a
   flow mapping.
-
 - Buffered character iterators now refill a full lookahead window in place and
   represent end-of-input padding implicitly. This removes the `arraydeque` dependency.
-
 - Streamed plain scalars consisting of one to three ASCII digits now share static
   text and reuse scanner scratch space, including with custom lookahead sizes.
   Scalar values retain their exact spelling, including leading zeros.
