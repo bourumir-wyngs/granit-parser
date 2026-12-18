@@ -3487,8 +3487,10 @@ impl<'input, T: BorrowedInput<'input>> Parser<'input, T> {
     where
         'input: 'a,
     {
-        if let QueuedToken(mark, QueuedTokenType::FlowEntry | QueuedTokenType::FlowSequenceEnd) =
-            *self.peek_token()?
+        if let QueuedToken(
+            mark,
+            QueuedTokenType::Value | QueuedTokenType::FlowEntry | QueuedTokenType::FlowSequenceEnd,
+        ) = *self.peek_token()?
         {
             self.state = State::FlowSequenceEntryMappingValue;
             Ok((Event::empty_scalar(), Span::empty(mark.start)))
