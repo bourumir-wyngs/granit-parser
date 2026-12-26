@@ -71,6 +71,8 @@ fn valid_ip_literal(address: &str) -> bool {
     let Some((version, value)) = future.split_once('.') else {
         return false;
     };
+    // The caller already split off ']' and excluded '@' from the host.
+    // List them here too to make the IPvFuture exclusions explicit.
     !version.is_empty()
         && version.bytes().all(|b| b.is_ascii_hexdigit())
         && !value.is_empty()

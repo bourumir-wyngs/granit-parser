@@ -2,9 +2,19 @@
 
 ## Unreleased
 
-- Reject invalid verbatim tags such as `!<!>` and `!<$:?>` with
-  `ErrorKind::InvalidVerbatimTag` (YAML 1.2.2, example 6.25). Bare `!` remains
-  a valid non-specific tag.
+- **Compatibility change for verbatim tags (`!<...>`).** Relative names and
+  malformed URIs accepted in 3.1.1 now produce `ErrorKind::InvalidVerbatimTag`.
+  In addition to `!<!>` and `!<$:?>` (YAML 1.2.2, example 6.25), this affects
+  the following inputs.
+
+  - `!<foo>`, `!<int>` and `!<python/object:mod.Cls>` lack a valid URI scheme.
+    For a local name, write `!<!foo>` with a literal `!`. An escaped `!` in
+    `!<%21foo>` does not introduce a local tag.
+  - `!<java:java.util.Map[]>` and `!<tag:a[0]>` contain raw brackets in the URI
+    path. Escape the brackets as in `!<tag:a%5B0%5D>`.
+
+  Bare `!` remains a valid non-specific tag. This validation applies only to
+  verbatim tags and leaves `%TAG` directive prefixes unchanged.
 
 ## 3.1.1
 

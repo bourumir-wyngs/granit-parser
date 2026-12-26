@@ -335,6 +335,12 @@ fn invalid_verbatim_tags_point_at_the_opening_bang() {
         "!",
         "$:?",
         "%21",
+        "%21foo",
+        "foo",
+        "int",
+        "python/object:mod.Cls",
+        "java:java.util.Map[]",
+        "tag:a[0]",
         "relative",
         "1bad:x",
         "bad_scheme:x",
@@ -346,6 +352,8 @@ fn invalid_verbatim_tags_point_at_the_opening_bang() {
         "http://[::1",
         "http://[::1]extra",
         "http://[invalid]",
+        // RFC 3986 section 3.2.2 excludes IPv6 zone identifiers.
+        "http://[fe80::1%25eth0]/",
         "http://[v1]",
         "http://[vZ.test]",
         "http://[v1.%41]",
@@ -366,12 +374,15 @@ fn invalid_verbatim_tags_point_at_the_opening_bang() {
 fn valid_verbatim_tags_preserve_decoded_suffixes() {
     for (name, expected) in [
         ("!custom", "!custom"),
+        ("!foo", "!foo"),
         ("!x%21", "!x!"),
+        ("tag:a%5B0%5D", "tag:a[0]"),
         ("tag:yaml.org,2002:str", "tag:yaml.org,2002:str"),
         ("a+1.b-c:path?query#fragment", "a+1.b-c:path?query#fragment"),
         ("tag:%E2%98%83%23x#y", "tag:☃#x#y"),
         ("http://u%40s@h%3Ast:80/%5B", "http://u@s@h:st:80/["),
         ("http://[::1]:80/", "http://[::1]:80/"),
+        ("http://[fe80::1]/", "http://[fe80::1]/"),
         ("http://[v1.a:b]", "http://[v1.a:b]"),
     ] {
         let yaml = format!("!<{name}> value\n");
