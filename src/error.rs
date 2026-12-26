@@ -277,8 +277,8 @@ pub enum ErrorKind {
     MissingTagUri,
     /// A verbatim tag was missing its closing angle bracket.
     UnclosedVerbatimTag,
-    /// A verbatim tag was neither a named local tag nor a valid global URI,
-    /// as in `!<!> foo` or `!<$:?> bar`.
+    /// With [`crate::Options::strict_verbatim_tags`] enabled, a verbatim tag was
+    /// neither a named local tag nor a valid global URI, as in `!<!> foo` or `!<$:?> bar`.
     InvalidVerbatimTag,
     /// A tag contained an invalid percent escape.
     InvalidTagEscape,

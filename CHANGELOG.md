@@ -2,9 +2,18 @@
 
 ## Unreleased
 
-- Reject invalid verbatim tags such as `!<!>` and `!<$:?>` with
-  `ErrorKind::InvalidVerbatimTag` (YAML 1.2.2, example 6.25). Bare `!` remains
-  a valid non-specific tag.
+- Added `Options::strict_verbatim_tags`, **off by default**. The default keeps
+  the verbatim tags accepted by 3.1.1. Set it to `true` to reject invalid
+  verbatim tags with `ErrorKind::InvalidVerbatimTag`, including `!<!>` and
+  `!<$:?>` from YAML 1.2.2 example 6.25.
+
+  - Strict mode rejects relative names such as `!<foo>` and `!<int>`, as well as
+    `!<python/object:mod.Cls>`, which has no valid URI scheme. For a local name,
+    write `!<!foo>` with a literal `!` instead of `!<%21foo>`.
+  - Strict mode rejects malformed URIs such as `!<java:java.util.Map[]>` and
+    `!<tag:a[0]>`. Escape brackets in the path as in `!<tag:a%5B0%5D>`.
+
+  Bare `!`, shorthand tags and `%TAG` directives are unaffected.
 
 ## 3.1.1
 
