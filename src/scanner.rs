@@ -9,6 +9,8 @@
 #![allow(clippy::cast_possible_wrap)]
 #![allow(clippy::cast_sign_loss)]
 
+mod verbatim_tag;
+
 use alloc::{
     borrow::{Cow, ToOwned},
     collections::VecDeque,
@@ -3208,11 +3210,20 @@ impl<'input, T: BorrowedInput<'input>> Scanner<'input, T> {
         self.skip_non_blank();
 
         let mut string = String::new();
+        // Only escaped tags need a separate spelling for validation. Keep a
+        // placeholder so an escaped ':', '/', '#' etc. cannot change URI syntax.
+        let mut syntax = None;
         while is_uri_char(self.input.look_ch()) {
-            if self.input.peek() == '%' {
-                string.push(self.scan_uri_escapes(start_mark)?);
+            let ch = self.input.peek();
+            if ch == '%' {
+                let decoded = self.scan_uri_escapes(start_mark)?;
+                syntax.get_or_insert_with(|| string.clone()).push('%');
+                string.push(decoded);
             } else {
-                string.push(self.input.peek());
+                if let Some(spelling) = &mut syntax {
+                    spelling.push(ch);
+                }
+                string.push(ch);
                 self.skip_non_blank();
             }
         }
@@ -3225,6 +3236,12 @@ impl<'input, T: BorrowedInput<'input>> Scanner<'input, T> {
             return Err(ScanError::from_kind(
                 *start_mark,
                 ErrorKind::UnclosedVerbatimTag,
+            ));
+        }
+        if !verbatim_tag::is_valid(syntax.as_deref().unwrap_or(&string)) {
+            return Err(ScanError::from_kind(
+                *start_mark,
+                ErrorKind::InvalidVerbatimTag,
             ));
         }
         self.skip_non_blank();
