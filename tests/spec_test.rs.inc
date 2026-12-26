@@ -978,10 +978,16 @@ fn test_ex6_24_verbatim_tags() {
 fn test_ex6_25_invalid_verbatim_tags() {
     // Each entry must fail independently, even if the first one stops the parser.
     for entry in EX6_25.lines() {
-        assert_eq!(
-            str_to_test_error_info(entry),
-            granit_parser::ErrorKind::InvalidVerbatimTag.to_string()
-        );
+        let strict = granit_parser::options! { strict_verbatim_tags: true };
+        for error in [
+            Parser::new_from_str_with_options(entry, strict.clone()).find_map(Result::err),
+            Parser::new_from_iter_with_options(entry.chars(), strict).find_map(Result::err),
+        ] {
+            assert_eq!(
+                error.unwrap().kind(),
+                &granit_parser::ErrorKind::InvalidVerbatimTag
+            );
+        }
     }
 }
 

@@ -593,8 +593,8 @@ impl Tag {
     /// Reconstruct the tag for display using its source handle and decoded suffix.
     ///
     /// This preserves the handle in shorthand tags such as `!e!keep` and `!!str`.
-    /// It does not restore percent escapes, so the result can be invalid YAML.
-    /// For example, decoding `%23` can introduce a second fragment delimiter.
+    /// It does not restore percent escapes. For example, decoding `%23` can introduce
+    /// a second fragment delimiter, which [`Options::strict_verbatim_tags`] rejects.
     ///
     /// To copy the exact token, use [`Span::tag_span`] on the node's span and
     /// [`Span::slice`] with the original input. This requires byte offsets,

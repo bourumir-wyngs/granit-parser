@@ -10,8 +10,8 @@
 use std::cell::Cell;
 
 use granit_parser::{
-    BorrowedInput, BufferedInput, ErrorKind, Event, Input, Parser, ScalarStyle, ScanError, Scanner,
-    StrInput, Tag,
+    BorrowedInput, BufferedInput, ErrorKind, Event, Input, Options, Parser, ScalarStyle, ScanError,
+    Scanner, StrInput, Tag,
 };
 
 // --- Custom inputs ------------------------------------------------------------------------
@@ -124,7 +124,14 @@ impl<'a> BorrowedInput<'a> for OpaqueInput<'a> {
 fn collect_events<'input, T: BorrowedInput<'input>>(
     input: T,
 ) -> Result<Vec<Event<'input>>, ScanError> {
-    Parser::new(input)
+    collect_with_options(input, Options::default())
+}
+
+fn collect_with_options<'input, T: BorrowedInput<'input>>(
+    input: T,
+    options: Options,
+) -> Result<Vec<Event<'input>>, ScanError> {
+    Parser::with_options(input, options)
         .map(|event| event.map(|(event, _)| event))
         .collect()
 }
@@ -330,7 +337,8 @@ fn verbatim_tag_with_uri_escape_is_decoded() {
 }
 
 #[test]
-fn invalid_verbatim_tags_point_at_the_opening_bang() {
+fn strict_verbatim_tags_reject_legacy_spellings_at_the_opening_bang() {
+    let strict = granit_parser::options! { strict_verbatim_tags: true };
     for name in [
         "!",
         "$:?",
@@ -361,8 +369,11 @@ fn invalid_verbatim_tags_point_at_the_opening_bang() {
         "http://host/a[b]",
     ] {
         let yaml = format!("key: !<{name}> value\n");
-        let error = first_error(StrInput::new(&yaml));
-        let streamed = first_error(buffered(&yaml));
+        let events = collect_events(StrInput::new(&yaml)).unwrap();
+        assert_eq!(events, collect_events(buffered(&yaml)).unwrap(), "{yaml}");
+
+        let error = collect_with_options(StrInput::new(&yaml), strict.clone()).unwrap_err();
+        let streamed = collect_with_options(buffered(&yaml), strict.clone()).unwrap_err();
         assert_eq!(error.kind(), &ErrorKind::InvalidVerbatimTag, "{yaml}");
         assert_eq!(error.marker().index(), 5);
         assert_eq!(streamed.kind(), error.kind());
@@ -372,6 +383,7 @@ fn invalid_verbatim_tags_point_at_the_opening_bang() {
 
 #[test]
 fn valid_verbatim_tags_preserve_decoded_suffixes() {
+    let strict = granit_parser::options! { strict_verbatim_tags: true };
     for (name, expected) in [
         ("!custom", "!custom"),
         ("!foo", "!foo"),
@@ -388,9 +400,46 @@ fn valid_verbatim_tags_preserve_decoded_suffixes() {
         let yaml = format!("!<{name}> value\n");
         let events = collect_events(StrInput::new(&yaml)).unwrap();
         assert_eq!(events, collect_events(buffered(&yaml)).unwrap());
+        assert_eq!(
+            events,
+            collect_with_options(StrInput::new(&yaml), strict.clone()).unwrap()
+        );
+        assert_eq!(
+            events,
+            collect_with_options(buffered(&yaml), strict.clone()).unwrap()
+        );
         let (_, tag) = first_tagged_scalar(&events);
         assert_eq!(tag.parts(), ("", expected));
     }
+}
+
+#[test]
+fn verbatim_tag_syntax_errors_are_unconditional() {
+    for (yaml, kind) in [
+        ("!<> x", ErrorKind::MissingTagUri),
+        ("!<foo x", ErrorKind::UnclosedVerbatimTag),
+        ("!<foo%zz> x", ErrorKind::InvalidTagEscape),
+        ("!<foo%80> x", ErrorKind::InvalidTagUtf8LeadingByte),
+    ] {
+        for strict in [false, true] {
+            let options = granit_parser::options! { strict_verbatim_tags: strict };
+            let error = collect_with_options(StrInput::new(yaml), options.clone()).unwrap_err();
+            let streamed = collect_with_options(buffered(yaml), options).unwrap_err();
+            assert_eq!(error.kind(), &kind, "{yaml}");
+            assert_eq!(streamed.kind(), &kind, "{yaml}");
+        }
+    }
+}
+
+#[test]
+fn strict_verbatim_tags_leave_other_tag_forms_alone() {
+    let yaml = "%TAG !e! $:?\n---\n- ! 1\n- !e!x 2\n- !!int 3\n";
+    let strict = granit_parser::options! { strict_verbatim_tags: true };
+    let events = collect_events(StrInput::new(yaml)).unwrap();
+    assert_eq!(
+        events,
+        collect_with_options(StrInput::new(yaml), strict).unwrap()
+    );
 }
 
 #[test]

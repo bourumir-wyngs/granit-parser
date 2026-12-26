@@ -28,6 +28,18 @@ pub struct Options {
     /// some non-compliant YAML that passes with the two libraries above will fail.
     /// Default is false.
     pub strict_indentation: bool,
+    /// Require a verbatim tag (`!<...>`) to contain a named local tag or a valid
+    /// global URI, as specified in YAML 1.2.2 section 6.9.1.
+    ///
+    /// Defaults to `false` for compatibility with earlier releases. The scanners in
+    /// `PyYAML`, `libyaml` and `ruamel.yaml` also accept `!<foo>`, `!<$:?>` and
+    /// `!<java:java.util.Map[]>`. A loader may still reject an unknown tag.
+    /// With this option enabled, all three examples produce
+    /// [`crate::ErrorKind::InvalidVerbatimTag`].
+    ///
+    /// Both modes require nonempty content, valid escapes and a closing `>`.
+    /// This option does not affect bare `!`, shorthand tags or `%TAG` directives.
+    pub strict_verbatim_tags: bool,
     /// Reject all YAML directives, including reserved directives.
     ///
     /// When enabled, directive syntax recognized by the scanner in any document reports
@@ -185,6 +197,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             strict_indentation: false,
+            strict_verbatim_tags: false,
             disallow_directives: false,
             bom_inside_document_as_content: false,
             block_scalar_eof_without_line_feed: false,
