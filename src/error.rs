@@ -277,6 +277,9 @@ pub enum ErrorKind {
     MissingTagUri,
     /// A verbatim tag was missing its closing angle bracket.
     UnclosedVerbatimTag,
+    /// A verbatim tag was neither a named local tag nor a valid global URI,
+    /// as in `!<!> foo` or `!<$:?> bar`.
+    InvalidVerbatimTag,
     /// A tag contained an invalid percent escape.
     InvalidTagEscape,
     /// A tag escape started with an invalid UTF-8 byte.
@@ -519,6 +522,9 @@ impl fmt::Display for ErrorKind {
             Self::UnclosedVerbatimTag => {
                 f.write_str("while scanning a verbatim tag, did not find the expected '>'")
             }
+            Self::InvalidVerbatimTag => f.write_str(
+                "while scanning a verbatim tag, expected a named local tag or a valid URI",
+            ),
             Self::InvalidTagEscape => {
                 f.write_str("while parsing a tag, found an invalid escape sequence")
             }

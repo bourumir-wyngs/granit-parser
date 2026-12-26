@@ -975,6 +975,17 @@ fn test_ex6_24_verbatim_tags() {
 }
 
 #[test]
+fn test_ex6_25_invalid_verbatim_tags() {
+    // Each entry must fail independently, even if the first one stops the parser.
+    for entry in EX6_25.lines() {
+        assert_eq!(
+            str_to_test_error_info(entry),
+            granit_parser::ErrorKind::InvalidVerbatimTag.to_string()
+        );
+    }
+}
+
+#[test]
 fn test_ex6_26_tag_shorthands() {
     let mut v = str_to_test_events(EX6_26).into_iter();
     assert_next!(v, TestEvent::OnDocumentStart);
