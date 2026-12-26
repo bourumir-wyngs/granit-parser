@@ -278,6 +278,11 @@ pub enum ErrorKind {
     /// A verbatim tag was missing its closing angle bracket.
     UnclosedVerbatimTag,
     /// A verbatim tag was neither a named local tag nor a valid global URI.
+    ///
+    /// YAML 1.2.2 example 6.25 gives two invalid tags.
+    ///
+    /// - `!<!> foo` uses the non-specific tag `!`, which cannot be used verbatim.
+    /// - `!<$:?> bar` uses `$` to start a URI scheme, which must begin with a letter.
     InvalidVerbatimTag,
     /// A tag contained an invalid percent escape.
     InvalidTagEscape,
