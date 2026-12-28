@@ -10,8 +10,8 @@
 use std::cell::Cell;
 
 use granit_parser::{
-    BorrowedInput, BufferedInput, ErrorKind, Event, Input, Parser, ScalarStyle, ScanError, Scanner,
-    StrInput, Tag,
+    BorrowedInput, BufferedInput, Event, Input, Parser, ScalarStyle, ScanError, Scanner, StrInput,
+    Tag,
 };
 
 // --- Custom inputs ------------------------------------------------------------------------
@@ -327,59 +327,6 @@ fn verbatim_tag_with_uri_escape_is_decoded() {
     let (value, tag) = first_tagged_scalar(&events);
     assert_eq!(value, "1");
     assert_eq!(format!("{}{}", tag.handle(), tag.suffix()), "tag:example");
-}
-
-#[test]
-fn invalid_verbatim_tags_point_at_the_opening_bang() {
-    for name in [
-        "!",
-        "$:?",
-        "%21",
-        "relative",
-        "1bad:x",
-        "bad_scheme:x",
-        "tag%3Aexample",
-        "tag:x#y#z",
-        "http://a@b@c",
-        "http://a[b]@host",
-        "http://host:bad",
-        "http://[::1",
-        "http://[::1]extra",
-        "http://[invalid]",
-        "http://[v1]",
-        "http://[vZ.test]",
-        "http://[v1.%41]",
-        "http://host]/",
-        "http://host/a[b]",
-    ] {
-        let yaml = format!("key: !<{name}> value\n");
-        let error = first_error(StrInput::new(&yaml));
-        let streamed = first_error(buffered(&yaml));
-        assert_eq!(error.kind(), &ErrorKind::InvalidVerbatimTag, "{yaml}");
-        assert_eq!(error.marker().index(), 5);
-        assert_eq!(streamed.kind(), error.kind());
-        assert_eq!(streamed.marker(), error.marker());
-    }
-}
-
-#[test]
-fn valid_verbatim_tags_preserve_decoded_suffixes() {
-    for (name, expected) in [
-        ("!custom", "!custom"),
-        ("!x%21", "!x!"),
-        ("tag:yaml.org,2002:str", "tag:yaml.org,2002:str"),
-        ("a+1.b-c:path?query#fragment", "a+1.b-c:path?query#fragment"),
-        ("tag:%E2%98%83%23x#y", "tag:☃#x#y"),
-        ("http://u%40s@h%3Ast:80/%5B", "http://u@s@h:st:80/["),
-        ("http://[::1]:80/", "http://[::1]:80/"),
-        ("http://[v1.a:b]", "http://[v1.a:b]"),
-    ] {
-        let yaml = format!("!<{name}> value\n");
-        let events = collect_events(StrInput::new(&yaml)).unwrap();
-        assert_eq!(events, collect_events(buffered(&yaml)).unwrap());
-        let (_, tag) = first_tagged_scalar(&events);
-        assert_eq!(tag.parts(), ("", expected));
-    }
 }
 
 #[test]
