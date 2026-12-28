@@ -17,7 +17,6 @@ fn assert_comment_free_value(events: &[(Event<'_>, granit_parser::Span)]) {
 fn options_macro_starts_with_defaults_and_applies_fields() {
     let defaults = Options::default();
     assert!(!defaults.strict_indentation);
-    assert!(!defaults.strict_verbatim_tags);
     assert!(!defaults.disallow_directives);
     assert!(!defaults.bom_inside_document_as_content);
     assert!(!defaults.block_scalar_eof_without_line_feed);
@@ -35,7 +34,6 @@ fn options_macro_starts_with_defaults_and_applies_fields() {
 
     let options = granit_parser::options! {
         strict_indentation: true,
-        strict_verbatim_tags: true,
         disallow_directives: true,
         emit_unresolved_aliases: true,
         emit_comments: false,
@@ -49,7 +47,6 @@ fn options_macro_starts_with_defaults_and_applies_fields() {
     };
 
     assert!(options.strict_indentation);
-    assert!(options.strict_verbatim_tags);
     assert!(options.disallow_directives);
     assert!(options.emit_unresolved_aliases);
     assert!(!options.emit_comments);

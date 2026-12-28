@@ -302,9 +302,6 @@ fn tag_spans_preserve_complete_source_tokens_and_unicode_positions() {
         ("clé: &mémo !note value\n", "!note"),
         ("clé: !note &mémo value\n", "!note"),
         ("clé: !snow%E2%98%83 value\n", "!snow%E2%98%83"),
-        ("clé: !<tag:x%23y#z> value\n", "!<tag:x%23y#z>"),
-        ("clé: !<http://h/%5B> value\n", "!<http://h/%5B>"),
-        ("clé: !<http://u%40s@h/> value\n", "!<http://u%40s@h/>"),
         (
             "clé: !<tag:example.com,2026:%E2%98%83> value\n",
             "!<tag:example.com,2026:%E2%98%83>",

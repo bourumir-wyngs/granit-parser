@@ -527,28 +527,6 @@ To balance requirements for all use cases, the compliance is governed by setting
   assert!(parser.collect::<Result<Vec<_>, _>>().is_ok());
   ```
 
-* **Verbatim tags**
-
-  By default the scanner accepts verbatim tags such as `!<foo>`, `!<$:?>` and
-  `!<java:java.util.Map[]>`, as do PyYAML, libyaml and ruamel.yaml. An application
-  may still reject an unknown tag when constructing a value.
-
-  Set [`strict_verbatim_tags: true`](https://docs.rs/granit-parser/latest/granit_parser/struct.Options.html#structfield.strict_verbatim_tags)
-  to require a named local tag such as `!<!foo>` or a valid global URI such as
-  `!<tag:yaml.org,2002:str>`. Both modes reject `!<>`, a missing `>` and
-  malformed percent escapes. This option is independent of indentation.
-
-  ```rust
-  use granit_parser::{options, ErrorKind, Parser};
-
-  let yaml = "!<foo> value";
-  assert!(Parser::new_from_str(yaml).all(|event| event.is_ok()));
-  let options = options! { strict_verbatim_tags: true };
-  let error = Parser::new_from_str_with_options(yaml, options)
-      .find_map(Result::err)
-      .unwrap();
-  assert_eq!(error.kind(), &ErrorKind::InvalidVerbatimTag);
-  ```
 
 ### JSON-style Unicode surrogate pairs
 This parser supports explicit handling for JSON-style Unicode surrogate pairs in quoted scalar escape sequences.
@@ -753,9 +731,8 @@ cargo test --manifest-path tests/api-contract/Cargo.toml --locked --features tes
 cargo test --manifest-path tests/api-contract/Cargo.toml --locked --features extended_details,test_equality
 ```
 
-The suite's strict mode enables both `strict_indentation` and `strict_verbatim_tags`
-and runs every active upstream case without case-specific overrides. The runner
-reports cases disabled by upstream's own `skip: true` metadata separately
+Strict mode runs every active upstream case without case-specific overrides. The
+runner reports cases disabled by upstream's own `skip: true` metadata separately
 (currently the four `ZYU8` directive variants). The relaxed-mode compatibility
 override for `9C9N` does not apply to strict mode.
 
