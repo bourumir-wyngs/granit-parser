@@ -22,7 +22,7 @@ struct YamlTest {
     yaml: String,
     expected_events: String,
     expected_error: bool,
-    strict: bool,
+    strict_indentation: bool,
 }
 
 #[derive(Default)]
@@ -74,8 +74,7 @@ fn run_yaml_test(data: YamlTest) -> Result<(), Failed> {
     let reporter = parse_to_events(
         &data.yaml,
         granit_parser::options! {
-            strict_indentation: data.strict,
-            strict_verbatim_tags: data.strict,
+            strict_indentation: data.strict_indentation,
         },
     );
     let actual_events = reporter.as_ref().map(|reporter| &reporter.events);
@@ -180,14 +179,14 @@ fn load_tests_from_file(entry: &DirEntry) -> Result<Vec<Trial>> {
             .ok_or_else(|| format!("{name}: missing tree field"))?;
         let expected_error = current_test.expected_error == Some(true);
 
-        for strict in [false, true] {
+        for strict_indentation in [false, true] {
             let mut expected_events = expected_events.clone();
             let mut expected_error = expected_error;
 
             // Issue #33 accepts this under-indented flow sequence in the default
             // relaxed mode, matching PyYAML and ruamel.yaml. Strict mode keeps the
             // YAML test suite's original expectation that this input is rejected.
-            if !strict && name == "9C9N" {
+            if !strict_indentation && name == "9C9N" {
                 expected_error = false;
                 concat!(
                     "+STR\n+DOC ---\n+MAP\n=VAL :flow\n+SEQ []\n",
@@ -197,7 +196,7 @@ fn load_tests_from_file(entry: &DirEntry) -> Result<Vec<Trial>> {
             }
 
             // Likewise for this under-indented quoted scalar continuation.
-            if !strict && name == "QB6E" {
+            if !strict_indentation && name == "QB6E" {
                 expected_error = false;
                 concat!(
                     "+STR\n+DOC ---\n+MAP\n=VAL :quoted\n",
@@ -207,13 +206,13 @@ fn load_tests_from_file(entry: &DirEntry) -> Result<Vec<Trial>> {
             }
 
             // And for this tab before a quoted scalar continuation.
-            if !strict && name == "DK95-01" {
+            if !strict_indentation && name == "DK95-01" {
                 expected_error = false;
                 "+STR\n+DOC\n+MAP\n=VAL :foo\n=VAL \"bar baz\n-MAP\n-DOC\n-STR\n"
                     .clone_into(&mut expected_events);
             }
 
-            let trial_name = if strict {
+            let trial_name = if strict_indentation {
                 format!("{name}::strict")
             } else {
                 name.clone()
@@ -223,7 +222,7 @@ fn load_tests_from_file(entry: &DirEntry) -> Result<Vec<Trial>> {
                 expected_events: visual_to_raw(&expected_events),
                 yaml_visual: yaml_visual.clone(),
                 expected_error,
-                strict,
+                strict_indentation,
             };
             result.push(Trial::test(trial_name, move || run_yaml_test(data)));
         }

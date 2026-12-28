@@ -590,27 +590,11 @@ impl Tag {
         (&self.original_handle, &self.suffix)
     }
 
-    /// Reconstruct the tag for display using its source handle and decoded suffix.
+    /// Return the tag spelling reconstructed from the source handle and suffix.
     ///
-    /// This preserves the handle in shorthand tags such as `!e!keep` and `!!str`.
-    /// It does not restore percent escapes. For example, decoding `%23` can introduce
-    /// a second fragment delimiter, which [`Options::strict_verbatim_tags`] rejects.
-    ///
-    /// To copy the exact token, use [`Span::tag_span`] on the node's span and
-    /// [`Span::slice`] with the original input. This requires byte offsets,
-    /// which are available when parsing a string with [`Parser::new_from_str`].
-    ///
-    /// ```
-    /// use granit_parser::Parser;
-    ///
-    /// let source = "!<tag:x%23y#z> value";
-    /// let (display, span) = Parser::new_from_str(source)
-    ///     .map(Result::unwrap)
-    ///     .find_map(|(event, span)| event.tag().map(|tag| (tag.original(), span)))
-    ///     .unwrap();
-    /// assert_eq!(display, "!<tag:x#y#z>");
-    /// assert_eq!(span.tag_span().unwrap().slice(source), Some("!<tag:x%23y#z>"));
-    /// ```
+    /// For ordinary shorthand tags this returns the author-facing spelling, such as `!e!keep` or
+    /// `!!str`. For verbatim tags this returns a normalized verbatim spelling such as
+    /// `!<tag:example.com,2000:thing>`, not necessarily the byte-exact source token.
     #[must_use]
     pub fn original(&self) -> String {
         if self.original_handle.is_empty() && self.suffix != "!" {

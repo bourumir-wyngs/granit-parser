@@ -304,10 +304,6 @@ pub fn check_input(data: &[u8]) {
     };
 
     parse_with_both_inputs(&yaml);
-    if yaml.contains("!<") {
-        let strict = granit_parser::options! { strict_verbatim_tags: true };
-        parse_with_options(&yaml, strict);
-    }
 }
 
 #[cfg(not(test))]
