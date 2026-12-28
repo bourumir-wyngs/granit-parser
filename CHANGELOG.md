@@ -1,11 +1,5 @@
 # Changelog
 
-## Unreleased
-
-- Reject invalid verbatim tags such as `!<!>` and `!<$:?>` with
-  `ErrorKind::InvalidVerbatimTag` (YAML 1.2.2, example 6.25). Bare `!` remains
-  a valid non-specific tag.
-
 ## 3.1.1
 
 - Raised the default `Options::max_buffered_comment_events` from 96 to 1024.
