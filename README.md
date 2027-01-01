@@ -605,10 +605,32 @@ These are breaking API changes intended for the next major release.
 Granit-parser uses the [`ErrorKind`](https://docs.rs/granit-parser/latest/granit_parser/enum.ErrorKind.html) enum to encode the error kind, and this enum may carry additional metadata. 
 Scanning the English message text for specific substrings is fragile and better to be avoided. See example [tooling_diagnostics.rs](https://github.com/bourumir-wyngs/granit-parser/blob/master/examples/tooling_diagnostics.rs).
 
-The default `error_messages` feature includes the precompressed English diagnostics.
-Formatting a fixed message uses a 2 KiB LZSS history window on the stack, plus space
-for one message. Parsing successfully requires no decompression. If you only need
-error kinds and locations, disable this feature to omit the catalog and decoder.
+#### Compressed error messages
+
+The default `error_messages` feature stores fixed English diagnostics in a single
+LZSS stream to reduce binary size. The published crate includes both the readable
+messages and `src/error/messages.lzss`. At compile time, `include_bytes!` embeds
+the compressed data and Rust derives the offsets from the message lengths.
+Downstream builds never run the encoder.
+
+Formatting a fixed error decodes the stream up to the requested message. This
+takes extra time only when displaying the error. The decoder uses a 2 KiB history
+window and a buffer for one message on the stack. Successful parsing, custom
+messages and diagnostics with runtime values require no decompression. If you
+only need error kinds and locations, disable `error_messages` to omit the catalog
+and decoder.
+
+To change a fixed message, edit the `fixed_messages!` list in
+[`src/error/messages.rs`](src/error/messages.rs), then run the following command
+from the repository root.
+
+```sh
+cargo regen-messages
+```
+
+Commit `src/error/messages.lzss` with the source change. Tests compare each
+fixed message with its literal. CI and the release workflow regenerate the file
+and fail if the bytes differ from the committed version.
 
 ### Fallible streaming input
 

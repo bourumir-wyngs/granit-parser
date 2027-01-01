@@ -60,6 +60,11 @@ jobs:
         run: |
           cargo fetch --locked
 
+      - name: Verify the precomputed error messages
+        run: |
+          cargo --offline regen-messages
+          git diff --exit-code -- src/error/messages.lzss
+
       - name: Check formatting
         run: cargo fmt --all -- --check
 
