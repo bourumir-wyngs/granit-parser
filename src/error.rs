@@ -406,8 +406,8 @@ impl fmt::Display for ErrorKind {
             Self::UnclosedFlowCollection { open } => {
                 write!(f, "unclosed bracket '{open}'")
             }
-            // All fixed cases returned above.
-            _ => Err(fmt::Error),
+            // A fixed case missing from the lookup still needs a diagnostic.
+            _ => f.write_str(messages::FALLBACK),
         }
     }
 }

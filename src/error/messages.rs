@@ -9,6 +9,7 @@ use lzss::{Lzss, LzssError, SliceReader, Write};
 // covers repeated phrases across messages. Only the encoder needs 4 KiB.
 type Codec = Lzss<11, 5, 0x20, 2048, 4096>;
 const PACKED: &[u8] = include_bytes!("messages.lzss");
+pub(super) const FALLBACK: &str = "YAML parser error";
 
 // Keep the same stream and offsets for every feature combination. A cfg on an
 // entry guards references to ErrorKind only, never its place in the catalog.
@@ -208,39 +209,46 @@ impl Write for Capture<'_> {
 
 impl Message {
     pub(super) fn write_to(self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Only a failure of the output writer may produce a formatting error.
+        f.write_str(self.text(PACKED, &mut [0; MAX_LEN]))
+    }
+
+    /// Decode this entry from `packed` into `buf`, returning a static fallback
+    /// if the entry is incomplete, too large for the buffer, or invalid UTF-8.
+    fn text<'a>(self, packed: &[u8], buf: &'a mut [u8]) -> &'a str {
         let i = self as usize;
         let start = usize::from(OFFSETS[i]);
         let len = usize::from(OFFSETS[i + 1]) - start;
-        let mut buf = [0; MAX_LEN];
-        let message = buf.get_mut(..len).ok_or(fmt::Error)?;
+        let Some(message) = buf.get_mut(..len) else {
+            return FALLBACK;
+        };
         let capture = Capture {
             skip: start,
             remaining: message,
         };
         // SliceReader is infallible. Normal EOF means that the requested
         // message was incomplete, including for the final catalog entry.
-        match Codec::decompress_stack(SliceReader::new(PACKED), capture) {
+        match Codec::decompress_stack(SliceReader::new(packed), capture) {
             Err(LzssError::WriteError(Complete)) => {
-                f.write_str(core::str::from_utf8(message).map_err(|_| fmt::Error)?)
+                core::str::from_utf8(message).unwrap_or(FALLBACK)
             }
-            _ => Err(fmt::Error),
+            _ => FALLBACK,
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Codec, ErrorKind, SliceReader, CASES, PACKED, PLAIN};
+    use super::{Codec, ErrorKind, Message, SliceReader, CASES, MAX_LEN, OFFSETS, PACKED, PLAIN};
     use alloc::{string::ToString, vec, vec::Vec};
+    use core::fmt::{self, Write as _};
 
-    fn compress() -> Vec<u8> {
+    fn compress(input: &[u8]) -> Vec<u8> {
         // A literal takes nine bits. Back-references only reduce this bound.
-        let mut packed = vec![0; (PLAIN.len() * 9).div_ceil(8)];
-        let len = Codec::compress_stack(
-            SliceReader::new(PLAIN.as_bytes()),
-            lzss::SliceWriter::new(&mut packed),
-        )
-        .unwrap();
+        let mut packed = vec![0; (input.len() * 9).div_ceil(8)];
+        let len =
+            Codec::compress_stack(SliceReader::new(input), lzss::SliceWriter::new(&mut packed))
+                .unwrap();
         packed.truncate(len);
         packed
     }
@@ -248,7 +256,7 @@ mod tests {
     #[test]
     fn precomputed_messages_are_current() {
         assert!(
-            compress() == PACKED,
+            compress(PLAIN.as_bytes()) == PACKED,
             "run `cargo regen-messages` and commit src/error/messages.lzss"
         );
     }
@@ -257,7 +265,44 @@ mod tests {
     #[test]
     #[ignore = "writes src/error/messages.lzss via cargo regen-messages"]
     fn regenerate() {
-        std::fs::write("src/error/messages.lzss", compress()).unwrap();
+        std::fs::write("src/error/messages.lzss", compress(PLAIN.as_bytes())).unwrap();
+    }
+
+    #[test]
+    fn incomplete_message_uses_fallback() {
+        let end = usize::from(OFFSETS[Message::UnexpectedEof as usize + 1]);
+        let truncated = compress(&PLAIN.as_bytes()[..end - 1]);
+        assert_eq!(
+            Message::UnexpectedEof.text(&truncated, &mut [0; MAX_LEN]),
+            "YAML parser error"
+        );
+        assert_eq!(
+            Message::UnexpectedEof.text(PACKED, &mut []),
+            "YAML parser error"
+        );
+    }
+
+    #[test]
+    fn invalid_utf8_uses_fallback() {
+        let mut plain = PLAIN.as_bytes().to_vec();
+        plain[usize::from(OFFSETS[Message::UnexpectedEof as usize])] = 0xff;
+        assert_eq!(
+            Message::UnexpectedEof.text(&compress(&plain), &mut [0; MAX_LEN]),
+            "YAML parser error"
+        );
+    }
+
+    #[test]
+    fn formatter_propagates_writer_errors() {
+        struct Reject;
+
+        impl fmt::Write for Reject {
+            fn write_str(&mut self, _: &str) -> fmt::Result {
+                Err(fmt::Error)
+            }
+        }
+
+        assert!(write!(Reject, "{}", ErrorKind::UnexpectedEof).is_err());
     }
 
     #[test]
