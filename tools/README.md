@@ -10,6 +10,19 @@ Due to dependency management, only some of them are available as binaries from t
 | `codspeed` | `cargo +stable bench --manifest-path tools/codspeed/Cargo.toml --bench parser --locked` |
 | `walk` | `cargo run --manifest-path tools/walk/Cargo.toml -- [...]` |
 
+## Regenerating error messages
+
+Edit the fixed English messages in [`src/error/messages.rs`](../src/error/messages.rs).
+From the repository root, run `cargo regen-messages` and commit
+`src/error/messages.lzss` with the source change. If the file is missing, create
+an empty file at that path first so that `include_bytes!` can compile.
+
+The command runs the encoder in an explicitly selected unit test. Consumer builds
+read the checked-in bytes and derive offsets from the literals at compile time.
+The catalog reserves each feature-gated message's slot in every configuration.
+CI regenerates the stream and checks for a clean diff. Ordinary tests compare
+the rendered diagnostics with their literals without writing files.
+
 ## `codspeed`
 
 The parser benchmarks live in an unpublished standalone package with their own

@@ -29,6 +29,10 @@ jobs:
         run: |
           cargo fmt --check
           cargo fmt --manifest-path tests/api-contract/Cargo.toml --check
+      - name: Verify the precomputed error messages
+        run: |
+          cargo regen-messages
+          git diff --exit-code -- src/error/messages.lzss
 
   msrv:
     name: MSRV checks
@@ -53,6 +57,8 @@ jobs:
         run: cargo test --lib --no-default-features --features test_equality
       - name: Check library for no_std target
         run: cargo check --lib --no-default-features --target wasm32v1-none
+      - name: Check error message decoding for no_std target
+        run: cargo check --lib --locked --no-default-features --features error_messages --target wasm32v1-none
       - name: Check parser comments for no_std target
         run: cargo check --lib --no-default-features --features comments --target wasm32v1-none
       - name: Check extended details for no_std target

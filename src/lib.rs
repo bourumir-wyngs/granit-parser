@@ -165,8 +165,9 @@
 //!
 //! #### `error_messages` (enabled by default)
 //! Provides human-readable text through [`ErrorKind`]'s `Display` implementation and
-//! [`ScanError::info`]. Disabling this feature makes both render an empty string while retaining
-//! machine-readable error kinds and source markers.
+//! [`ScanError::info`]. Fixed messages are precompressed and decoded on demand with
+//! a 2 KiB history window on the stack. Disabling this feature removes the decoder and
+//! makes both render an empty string while retaining error kinds and source markers.
 //!
 //! #### `std`
 //! Retains the original `std::io::Error` inside [`InputIoError`] when constructed through

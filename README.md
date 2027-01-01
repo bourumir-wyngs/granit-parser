@@ -605,6 +605,11 @@ These are breaking API changes intended for the next major release.
 Granit-parser uses the [`ErrorKind`](https://docs.rs/granit-parser/latest/granit_parser/enum.ErrorKind.html) enum to encode the error kind, and this enum may carry additional metadata. 
 Scanning the English message text for specific substrings is fragile and better to be avoided. See example [tooling_diagnostics.rs](https://github.com/bourumir-wyngs/granit-parser/blob/master/examples/tooling_diagnostics.rs).
 
+The default `error_messages` feature includes the precompressed English diagnostics.
+Formatting a fixed message uses a 2 KiB LZSS history window on the stack, plus space
+for one message. Parsing successfully requires no decompression. If you only need
+error kinds and locations, disable this feature to omit the catalog and decoder.
+
 ### Fallible streaming input
 
 [`Parser::new_from_iter`](https://docs.rs/granit-parser/latest/granit_parser/struct.Parser.html#method.new_from_iter) remains available for genuinely infallible sources. Do not use it for an adapter that turns I/O, decoding, or size-limit failures into EOF: an incomplete YAML prefix may itself be a valid document.

@@ -46,7 +46,7 @@ features = ["extended_details"]
 default = ["error_messages", "std", "comments"]
 # Capture and emit comments; without this feature, YAML comments are validated and then ignored
 comments = []
-error_messages = []
+error_messages = ["dep:lzss"]
 std = []
 debug_prints = ["std"]
 # Retain optional block-header syntax and document-end markers.
@@ -55,6 +55,7 @@ extended_details = []
 test_equality = []
 
 [dependencies]
+lzss = { version = "0.9.1", optional = true, default-features = false, features = ["safe"] }
 smallvec = {  version = ">=1.6.1, < 2.0.0" }
 
 [dev-dependencies]

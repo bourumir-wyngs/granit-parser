@@ -364,53 +364,22 @@ pub enum ErrorKind {
 }
 
 #[cfg(feature = "error_messages")]
+mod messages;
+
+#[cfg(feature = "error_messages")]
 impl fmt::Display for ErrorKind {
-    #[allow(clippy::too_many_lines)]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(message) = messages::lookup(self) {
+            return message.write_to(f);
+        }
+
         match self {
-            #[cfg(feature = "comments")]
-            Self::TooManyComments => {
-                f.write_str("too many buffered comments while looking ahead")
-            }
             Self::InputIo { error } => write!(f, "input I/O error: {error}"),
             Self::InputDecoding { message } => {
                 write!(f, "input decoding error: {message}")
             }
             Self::InputByteLimitExceeded { limit } => {
                 write!(f, "input exceeds the configured limit of {limit} bytes")
-            }
-            Self::UnexpectedEofFlowSequence => {
-                f.write_str("unexpected EOF while parsing a flow sequence")
-            }
-            Self::UnexpectedEofFlowMapping => {
-                f.write_str("unexpected EOF while parsing a flow mapping")
-            }
-            Self::UnexpectedEofImplicitFlowMapping => {
-                f.write_str("unexpected EOF while parsing an implicit flow mapping")
-            }
-            Self::UnexpectedEofBlockSequence => {
-                f.write_str("unexpected EOF while parsing a block sequence")
-            }
-            Self::UnexpectedEofBlockMapping => {
-                f.write_str("unexpected EOF while parsing a block mapping")
-            }
-            Self::UnexpectedEof => f.write_str("unexpected eof"),
-            Self::ExpectedStreamStart => f.write_str("did not find expected <stream-start>"),
-            Self::DuplicateVersionDirective => f.write_str("duplicate version directive"),
-            Self::UnsupportedYamlMajorVersion => {
-                f.write_str("unsupported YAML major version")
-            }
-            Self::DuplicateTagDirective => f.write_str(
-                "the TAG directive must only be given at most once per handle in the same document",
-            ),
-            Self::ExpectedDocumentStart => {
-                f.write_str("did not find expected <document start>")
-            }
-            Self::MissingDocumentEndBeforeDirective => {
-                f.write_str("missing explicit document end marker before directive")
-            }
-            Self::AnchorCountOverflow => {
-                f.write_str("while parsing anchor, anchor count exceeded supported limit")
             }
             Self::AnchorIdCollision {
                 anchor_id,
@@ -420,207 +389,25 @@ impl fmt::Display for ErrorKind {
                 "anchor ID {anchor_id} is below the stack's first free ID {first_free_id}. \
                  Seed the child parser with the stack's anchor offset before reading from it"
             ),
-            Self::UnknownAnchor => f.write_str("while parsing node, found unknown anchor"),
-            Self::ExpectedNodeContent => {
-                f.write_str("while parsing a node, did not find expected node content")
-            }
-            Self::ExpectedBlockMappingKey => {
-                f.write_str("while parsing a block mapping, did not find expected key")
-            }
-            Self::ExpectedFlowMappingSeparator => {
-                f.write_str("while parsing a flow mapping, did not find expected ',' or '}'")
-            }
-            Self::ExpectedFlowSequenceSeparator => {
-                f.write_str("while parsing a flow sequence, expected ',' or ']'")
-            }
-            Self::ExpectedBlockSequenceEntry => f.write_str(
-                "while parsing a block collection, did not find expected '-' indicator",
-            ),
-            Self::UndeclaredTagHandle => f.write_str("the handle wasn't declared"),
-            Self::MissingIncludeResolver => {
-                f.write_str("No include resolver set for parser stack.")
-            }
             Self::Custom(message) => f.write_str(message),
-            Self::MultipleDocumentsUnsupported => {
-                f.write_str("multiple documents not supported here")
-            }
-            Self::InputOffsetsWithoutSlice => f.write_str(
-                "internal error: input advertised offsets but did not provide a slice",
-            ),
-            Self::InputSlicingUnavailable => f.write_str(
-                "internal error: input advertised slicing but did not provide a slice",
-            ),
-            Self::ExpectedTagBang => {
-                f.write_str("while scanning a tag, did not find expected '!'")
-            }
-            Self::ExpectedTagDirectiveBang => {
-                f.write_str("while parsing a tag directive, did not find expected '!'")
-            }
-            Self::InvalidGlobalTagCharacter => f.write_str("invalid global tag character"),
-            Self::SimpleKeyExpected => f.write_str("simple key expected ':'"),
-            Self::InvalidSimpleKey => f.write_str("simple key is no longer valid"),
-            Self::InvalidDocumentEnd => {
-                f.write_str("invalid content after document end marker")
-            }
-            Self::InvalidIndentation => f.write_str("invalid indentation"),
-            Self::BomInsideDocument => {
-                f.write_str("a BOM must not appear inside a document")
-            }
             Self::UnexpectedCharacter { character } => {
                 write!(f, "unexpected character: `{}'", character.escape_default())
             }
-            Self::TabNotAllowed => f.write_str("tabs disallowed in this context"),
-            Self::TabInBlockIndentation => {
-                f.write_str("tabs disallowed within this context (block indentation)")
+            Self::DirectiveByteLimitExceeded { limit } => {
+                write!(f, "directive exceeds the configured limit of {limit} bytes")
             }
-            Self::CommentInterceptedScalar => {
-                f.write_str("comment intercepting the multiline text")
-            }
-            Self::ExpectedWhitespace => f.write_str("expected whitespace"),
-            Self::CommentNotSeparated => {
-                f.write_str("comments must be separated from other tokens by whitespace")
-            }
-            Self::InvalidDirectiveTerminator => f.write_str(
-                "while scanning a directive, did not find expected comment or line break",
-            ),
-            Self::DirectiveDisallowed => f.write_str("YAML directives are disallowed"),
-            Self::MissingYamlVersionSeparator => f.write_str(
-                "while scanning a YAML directive, did not find expected digit or '.' character",
-            ),
-            Self::MissingDirectiveName => f.write_str(
-                "while scanning a directive, could not find expected directive name",
-            ),
-            Self::InvalidDirectiveName => f.write_str(
-                "while scanning a directive, found unexpected non-alphabetical character",
-            ),
-            Self::DirectiveByteLimitExceeded { limit } => write!(
-                f,
-                "directive exceeds the configured limit of {limit} bytes"
-            ),
             Self::TooManyReservedDirectiveParams { limit } => write!(
                 f,
                 "reserved directive exceeds the configured limit of {limit} parameters"
             ),
-            Self::YamlVersionTooLong => {
-                f.write_str("while scanning a YAML directive, found extremely long version number")
-            }
-            Self::MissingYamlVersion => f.write_str(
-                "while scanning a YAML directive, did not find expected version number",
-            ),
-            Self::InvalidTagDirectiveTerminator => {
-                f.write_str("while scanning TAG, did not find expected whitespace or line break")
-            }
-            Self::InvalidTagTerminator => f.write_str(
-                "while scanning a tag, did not find expected whitespace or line break",
-            ),
-            Self::MissingTagUri => {
-                f.write_str("while parsing a tag, did not find expected tag URI")
-            }
-            Self::UnclosedVerbatimTag => {
-                f.write_str("while scanning a verbatim tag, did not find the expected '>'")
-            }
-            Self::InvalidTagEscape => {
-                f.write_str("while parsing a tag, found an invalid escape sequence")
-            }
-            Self::InvalidTagUtf8LeadingByte => {
-                f.write_str("while parsing a tag, found an incorrect leading UTF-8 byte")
-            }
-            Self::InvalidTagUtf8TrailingByte => {
-                f.write_str("while parsing a tag, found an incorrect trailing UTF-8 byte")
-            }
-            Self::InvalidTagUtf8 => {
-                f.write_str("while parsing a tag, found an invalid UTF-8 codepoint")
-            }
-            Self::MissingAnchorOrAliasName => f.write_str(
-                "while scanning an anchor or alias, did not find expected alphabetic or numeric character",
-            ),
-            Self::MisplacedFlowCollectionEnd => f.write_str("misplaced bracket"),
             Self::MismatchedFlowCollectionEnd { open, close } => {
                 write!(f, "mismatched bracket '{open}' closed by '{close}'")
             }
             Self::UnclosedFlowCollection { open } => {
                 write!(f, "unclosed bracket '{open}'")
             }
-            Self::RecursionLimitExceeded => f.write_str("recursion limit exceeded"),
-            Self::BlockEntryInFlowCollection => {
-                f.write_str(r#""-" is only valid inside a block"#)
-            }
-            Self::BlockSequenceEntryNotAllowed => {
-                f.write_str("block sequence entries are not allowed in this context")
-            }
-            Self::InvalidBlockEntryWhitespace => {
-                f.write_str("'-' must be followed by a valid YAML whitespace")
-            }
-            Self::ZeroBlockScalarIndent => f.write_str(
-                "while scanning a block scalar, found an indentation indicator equal to 0",
-            ),
-            Self::InvalidBlockScalarHeader => f.write_str(
-                "while scanning a block scalar, did not find expected comment or line break",
-            ),
-            Self::TabAtBlockScalarStart => {
-                f.write_str("a tab cannot be used to indent a block scalar line")
-            }
-            Self::InvalidBlockScalarIndent => {
-                f.write_str("wrongly indented line in block scalar")
-            }
-            Self::DocumentIndicatorInQuotedScalar => f.write_str(
-                "while scanning a quoted scalar, found unexpected document indicator",
-            ),
-            Self::UnclosedQuotedScalar => f.write_str("unclosed quote"),
-            Self::TabInIndentation => f.write_str("tab cannot be used as indentation"),
-            Self::InvalidQuotedScalarIndent => {
-                f.write_str("invalid indentation in multiline quoted scalar")
-            }
-            Self::InvalidTrailingSingleQuotedScalar => {
-                f.write_str("invalid trailing content after single-quoted scalar")
-            }
-            Self::InvalidTrailingDoubleQuotedScalar => {
-                f.write_str("invalid trailing content after double-quoted scalar")
-            }
-            Self::UnknownQuotedScalarEscape => {
-                f.write_str("while parsing a quoted scalar, found unknown escape character")
-            }
-            Self::InvalidQuotedScalarHexEscape => f.write_str(
-                "while parsing a quoted scalar, did not find expected hexadecimal number",
-            ),
-            Self::InvalidLowSurrogateHexEscape => f.write_str(
-                "while parsing a quoted scalar, did not find expected hexadecimal number for low surrogate",
-            ),
-            Self::InvalidLowSurrogate => {
-                f.write_str("while parsing a quoted scalar, found invalid low surrogate")
-            }
-            Self::MissingLowSurrogate => f.write_str(
-                "while parsing a quoted scalar, found high surrogate without following low surrogate",
-            ),
-            Self::UnpairedLowSurrogate => {
-                f.write_str("while parsing a quoted scalar, found unpaired low surrogate")
-            }
-            Self::InvalidUnicodeEscape => f.write_str(
-                "while parsing a quoted scalar, found invalid Unicode character escape code",
-            ),
-            Self::InvalidFlowScalarIndent => {
-                f.write_str("invalid indentation in flow construct")
-            }
-            Self::PlainScalarStartsWithDashFlowIndicator => {
-                f.write_str("plain scalar cannot start with '-' followed by ,[]{}")
-            }
-            Self::TabInPlainScalar => {
-                f.write_str("while scanning a plain scalar, found a tab")
-            }
-            Self::UnexpectedEndOfPlainScalar => f.write_str("unexpected end of plain scalar"),
-            Self::MappingKeyNotAllowed => {
-                f.write_str("mapping keys are not allowed in this context")
-            }
-            Self::FlowMappingValueAdjacentCollection => {
-                f.write_str("':' may not precede any of `[{` in flow mapping")
-            }
-            Self::InvalidMappingValueWhitespace => {
-                f.write_str("':' must be followed by a valid YAML whitespace")
-            }
-            Self::InvalidColonPlacement => f.write_str("illegal placement of ':' indicator"),
-            Self::MappingValueNotAllowed => {
-                f.write_str("mapping values are not allowed in this context")
-            }
+            // All fixed cases returned above.
+            _ => Err(fmt::Error),
         }
     }
 }
@@ -790,6 +577,42 @@ mod tests {
         assert_eq!(
             format!("{error}"),
             "mismatched bracket '[' closed by '}' at char 3 line 2 column 2"
+        );
+    }
+
+    #[cfg(feature = "error_messages")]
+    #[test]
+    fn fixed_message_keeps_stack_context_and_location() {
+        let error = ScanError::from_kind(Marker::new(9, 3, 5), ErrorKind::UnclosedQuotedScalar)
+            .with_source_stack(alloc::vec!["root.yaml".into(), "子.yaml".into()]);
+        assert_eq!(
+            error.to_string(),
+            "unclosed quote\nwhile parsing root.yaml -> 子.yaml at char 9 line 3 column 6"
+        );
+    }
+
+    #[cfg(feature = "error_messages")]
+    #[test]
+    fn parameterized_messages_keep_their_arguments() {
+        assert_eq!(
+            ErrorKind::AnchorIdCollision { anchor_id: 7, first_free_id: 19 }.to_string(),
+            "anchor ID 7 is below the stack's first free ID 19. Seed the child parser with the stack's anchor offset before reading from it"
+        );
+        assert_eq!(
+            ErrorKind::UnexpectedCharacter { character: '\n' }.to_string(),
+            "unexpected character: `\\n'"
+        );
+        assert_eq!(
+            ErrorKind::DirectiveByteLimitExceeded { limit: 16 }.to_string(),
+            "directive exceeds the configured limit of 16 bytes"
+        );
+        assert_eq!(
+            ErrorKind::TooManyReservedDirectiveParams { limit: 3 }.to_string(),
+            "reserved directive exceeds the configured limit of 3 parameters"
+        );
+        assert_eq!(
+            ErrorKind::UnclosedFlowCollection { open: '[' }.to_string(),
+            "unclosed bracket '['"
         );
     }
 

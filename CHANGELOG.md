@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Reduced binary size by storing fixed error messages in a precomputed LZSS
+  stream. Formatting one uses a 2 KiB history window on the stack. Message
+  text is unchanged. The decoder is only included with `error_messages`.
+
 ## 3.1.1
 
 - Raised the default `Options::max_buffered_comment_events` from 96 to 1024.
