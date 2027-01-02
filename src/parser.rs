@@ -2765,12 +2765,19 @@ impl<'input, T: BorrowedInput<'input>> Parser<'input, T> {
         self.pending_node_property_end = property_end;
     }
 
+    #[inline]
     fn attach_tag_span(
         event: Event<'_>,
         span: Span,
         tag_span: Option<(Marker, u32)>,
     ) -> (Event<'_>, Span) {
-        (event, span.with_tag_span(tag_span))
+        // Scanner spans and freshly created empty spans have no tag metadata.
+        // Leave them untouched on the common path without an explicit tag.
+        if tag_span.is_some() {
+            (event, span.with_tag_span(tag_span))
+        } else {
+            (event, span)
+        }
     }
 
     #[allow(clippy::too_many_lines)]
@@ -2859,13 +2866,14 @@ impl<'input, T: BorrowedInput<'input>> Parser<'input, T> {
             QueuedToken(mark, QueuedTokenType::BlockEntry) if indentless_sequence => {
                 self.start_block_collection(mark.start)?;
                 self.skip();
-                let start = (
+                let start = Self::attach_tag_span(
                     Event::SequenceStart {
                         style: StructureStyle::Block,
                         anchor_id,
                         tag,
                     },
-                    mark.with_tag_span(tag_span),
+                    mark,
+                    tag_span,
                 );
                 #[cfg(feature = "comments")]
                 {

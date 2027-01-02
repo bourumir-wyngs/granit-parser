@@ -416,6 +416,27 @@ fn tag_spans_survive_comments_and_attach_to_empty_nodes_and_collections() {
 }
 
 #[test]
+fn adjacent_indentless_sequences_keep_separate_tag_and_node_spans() {
+    let yaml = "one: !items\n- café\ntwo:\n- tea\n";
+    let mut starts = event_spans(yaml)
+        .into_iter()
+        .filter_map(|(event, span)| matches!(event, Event::SequenceStart { .. }).then_some(span));
+    let tagged = starts.next().unwrap();
+    let plain = starts.next().unwrap();
+    assert_eq!(tagged.tag_span().unwrap().slice(yaml), Some("!items"));
+    assert_eq!(tagged.start.byte_offset(), yaml.find('-'));
+    assert_eq!(plain.tag_start(), None);
+    assert_eq!(plain.tag_span(), None);
+    assert_eq!(plain.start.byte_offset(), yaml.rfind('-'));
+
+    // The public builder still clears metadata on a previously tagged span.
+    let cleared = tagged.with_tag_span(None);
+    assert_eq!(cleared.tag_start(), None);
+    assert_eq!(cleared.tag_span(), None);
+    assert_eq!(cleared.byte_range(), tagged.byte_range());
+}
+
+#[test]
 fn tag_spans_ignore_property_lookalikes_and_aliases() {
     let yaml = "message: &msg !note hello\ncopy: *msg\nexample: \"&msg !note *msg\"\n# !note\n";
     let events = event_spans(yaml);
