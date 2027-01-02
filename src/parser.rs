@@ -2765,7 +2765,9 @@ impl<'input, T: BorrowedInput<'input>> Parser<'input, T> {
         self.pending_node_property_end = property_end;
     }
 
-    #[inline]
+    // An out-of-line call copies both the event and the span even without a tag.
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
     fn attach_tag_span(
         event: Event<'_>,
         span: Span,
