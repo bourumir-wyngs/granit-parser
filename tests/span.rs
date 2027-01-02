@@ -424,10 +424,11 @@ fn adjacent_indentless_sequences_keep_separate_tag_and_node_spans() {
     let tagged = starts.next().unwrap();
     let plain = starts.next().unwrap();
     assert_eq!(tagged.tag_span().unwrap().slice(yaml), Some("!items"));
-    assert_eq!(tagged.start.byte_offset(), yaml.find('-'));
+    // Indentless sequences start at the first item after the dash and separation.
+    assert_eq!(tagged.start.byte_offset(), yaml.find("café"));
     assert_eq!(plain.tag_start(), None);
     assert_eq!(plain.tag_span(), None);
-    assert_eq!(plain.start.byte_offset(), yaml.rfind('-'));
+    assert_eq!(plain.start.byte_offset(), yaml.find("tea"));
 
     // The public builder still clears metadata on a previously tagged span.
     let cleared = tagged.with_tag_span(None);
